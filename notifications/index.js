@@ -10,11 +10,16 @@ import fetch from 'node-fetch';
 import nodemailer from 'nodemailer';
 import { config } from '../config/index.js';
 import { notifications as notificationsRepo } from '../database/index.js';
+import { gmailOutboundConfigured, sendGmailMessage } from '../integrations/gmail-outbound.js';
 
 
 let mailer = null;
 function getMailer() {
   if (mailer) return mailer;
+  if (gmailOutboundConfigured()) {
+    mailer = { sendMail: ({ to, subject, text }) => sendGmailMessage({ to, subject, text, from: process.env.COMPOSIO_GMAIL_FROM_EMAIL || undefined }) };
+    return mailer;
+  }
   if (!config.notifications.smtp.host) return null;
   mailer = nodemailer.createTransport({
     host: config.notifications.smtp.host,
@@ -35,7 +40,7 @@ export async function notify({ level = 'info', subject, body = '' }) {
   if (config.notifications.webhookUrl) {
     jobs.push(sendWebhook({ level, subject, body }));
   }
-  if (config.notifications.smtp.host && config.notifications.email.to) {
+  if ((gmailOutboundConfigured() || config.notifications.smtp.host) && config.notifications.email.to) {
     jobs.push(sendEmail({ level, subject, body }));
   }
   if (jobs.length === 0) {

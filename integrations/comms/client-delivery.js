@@ -7,6 +7,7 @@ import {
 } from '../../database/index.js';
 import { clientDeliveries, clientDeliveryAttempts } from '../../database/client-delivery-store.js';
 import { sendCloudMailinMessage, cloudMailinConfigured } from '../cloudmailin-outbound.js';
+import { gmailOutboundConfigured, sendGmailMessage } from '../gmail-outbound.js';
 import { renderTemplate, assertSafeClientContent, TEMPLATE_TYPES } from './templates.js';
 
 const INTERNAL_PATH_RE = /(\/mnt\/|\/home\/workdir\/|\/var\/data\/|file:\/\/)/i;
@@ -311,11 +312,21 @@ export async function sendApprovedClientDelivery(deliveryId, {
       });
       getDb().prepare('UPDATE client_deliveries SET metadata_json = ?, updated_at = ? WHERE id = ?')
         .run(JSON.stringify(metadata), new Date().toISOString(), deliveryId);
+    } else if (!transport && gmailOutboundConfigured()) {
+      provider = 'gmail';
+      sender = process.env.COMPOSIO_GMAIL_FROM_EMAIL || null;
+      const result = await sendGmailMessage({
+        to: d.recipient, subject: d.subject, text: d.body_text, html: d.body_html || undefined,
+      });
+      providerMessageId = result.providerMessageId;
+      clientDeliveries.updateStatus(deliveryId, 'SENT', {
+        providerMessageId, sentAt: new Date().toISOString(), decidedBy, errorMessage: null,
+      });
     } else {
       provider = 'smtp';
       sender = config.notifications.email?.from || config.notifications.smtp?.user || (transport ? config.cloudmailin?.outbound?.from : null) || null;
       const mailer = await createLegacySmtpTransport(transport);
-      if (!mailer) throw new Error('Customer outbound is not configured. Set CloudMailin outbound credentials.');
+      if (!mailer) throw new Error('Customer outbound is not configured. Set CloudMailin outbound credentials, Composio Gmail account settings, or legacy SMTP settings.');
       if (!sender) throw new Error('NOTIFY_EMAIL_FROM or SMTP_USER required as legacy SMTP From address');
       const latestInbound = (inboundMessages.list({ conversationId: d.conversation_id, limit: 50 }) || [])
         .find((row) => row.direction !== 'outbound' && row.external_message_id);
