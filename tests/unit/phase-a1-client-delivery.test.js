@@ -137,13 +137,16 @@ describe('Phase A1 approval and send', () => {
     const payload = JSON.parse(options.body);
     expect(payload.connected_account_id).toBe('gmail-test-account');
     expect(payload.arguments.recipient_email).toBe('client@example.com');
-    expect(payload.arguments.body).toContain('Synthetic proposal delivery test');
+    expect(payload.arguments.body).toContain('Please find our proposal for Website.');
     expect(inboundMessages.list({ conversationId: result.delivery.conversation_id, limit: 20 }).some((row) => row.direction === 'outbound' && row.provider === 'gmail')).toBe(true);
     vi.unstubAllGlobals();
     delete process.env.COMPOSIO_API_KEY; delete process.env.COMPOSIO_USER_ID; delete process.env.COMPOSIO_GMAIL_ACCOUNT_ID;
   });
 
   it('fails when SMTP not configured', async () => {
+    delete process.env.COMPOSIO_API_KEY;
+    delete process.env.COMPOSIO_USER_ID;
+    delete process.env.COMPOSIO_GMAIL_ACCOUNT_ID;
     const prep = prepareClientDelivery({
       messageType: 'FOLLOW_UP', recipient: 'client@example.com', body: 'Hi',
     });
