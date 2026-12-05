@@ -2,6 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('node-fetch', () => ({ default: vi.fn() }));
 vi.mock('nodemailer', () => ({ default: { createTransport: vi.fn() } }));
+vi.mock('../../integrations/gmail-outbound.js', () => ({
+  gmailOutboundConfigured: vi.fn(() => false),
+  sendGmailMessage: vi.fn(async () => ({ provider: 'gmail', providerMessageId: 'gmail-test-id' })),
+}));
 vi.mock('../../database/index.js', () => ({
 notifications: { record: vi.fn() },
 }));
@@ -12,6 +16,7 @@ describe('notifications', () => {
 beforeEach(() => {
 vi.clearAllMocks();
 delete process.env.NOTIFY_WEBHOOK_URL;
+delete process.env.NOTIFY_EMAIL_TO;
 });
 
 it('falls back to console logging when no channel is configured', async () => {
@@ -51,6 +56,19 @@ expect(fetch).toHaveBeenCalledWith(
 
 expect(result.sent).toBe(true);
 
+});
+
+it('uses the connected Gmail adapter for notifications when SMTP is not configured', async () => {
+  process.env.NOTIFY_EMAIL_TO = 'internal@example.test';
+  delete process.env.SMTP_HOST;
+  vi.resetModules();
+  const gmail = await import('../../integrations/gmail-outbound.js');
+  gmail.gmailOutboundConfigured.mockReturnValue(true);
+  const { notify } = await import('../../notifications/index.js');
+  const result = await notify({ level: 'info', subject: 'preview-only', body: 'synthetic internal notification' });
+  expect(result.sent).toBe(true);
+  expect(gmail.sendGmailMessage).toHaveBeenCalledWith(expect.objectContaining({ to: 'internal@example.test', subject: '[agent:info] preview-only', text: 'synthetic internal notification' }));
+  gmail.gmailOutboundConfigured.mockReturnValue(false);
 });
 
 it('does not throw when the webhook request fails', async () => {

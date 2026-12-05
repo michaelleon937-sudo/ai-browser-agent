@@ -1,5 +1,5 @@
 // Phase A1: approval-gated client delivery
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -18,6 +18,12 @@ beforeAll(async () => {
   process.env.PAYMENT_MODE = 'mock';
   process.env.LIVE_PAYMENTS_ENABLED = 'false';
   delete process.env.SMTP_HOST;
+  delete process.env.CLOUDMAILIN_OUTBOUND_ACCOUNT_ID;
+  delete process.env.CLOUDMAILIN_OUTBOUND_API_TOKEN;
+  delete process.env.CLOUDMAILIN_OUTBOUND_FROM;
+  delete process.env.COMPOSIO_API_KEY;
+  delete process.env.COMPOSIO_USER_ID;
+  delete process.env.COMPOSIO_GMAIL_ACCOUNT_ID;
   process.env.NOTIFY_EMAIL_FROM = 'test@example.com';
 
   ({ migrate, closeDb, companies, contacts, conversations, inboundMessages } =
@@ -40,6 +46,10 @@ beforeAll(async () => {
 afterAll(() => {
   try { closeDb(); } catch { /* */ }
   delete process.env.NOTIFY_EMAIL_FROM;
+  delete process.env.COMPOSIO_API_KEY;
+  delete process.env.COMPOSIO_USER_ID;
+  delete process.env.COMPOSIO_GMAIL_ACCOUNT_ID;
+  vi.unstubAllGlobals();
   try { fs.unlinkSync(tmpDbPath); } catch { /* */ }
 });
 
@@ -103,6 +113,34 @@ describe('Phase A1 approval and send', () => {
       idempotencyKey: 'idem-a1-1', transport,
     });
     expect(second.replay).toBe(true);
+  });
+
+  it('sends an approved customer delivery through Composio Gmail when CloudMailin and SMTP are absent', async () => {
+    process.env.COMPOSIO_API_KEY = 'test-key';
+    process.env.COMPOSIO_USER_ID = 'test-user';
+    process.env.COMPOSIO_GMAIL_ACCOUNT_ID = 'gmail-test-account';
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      successful: true, data: { id: 'gmail-provider-message-123' }, log_id: 'gmail-log-123',
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const prep = prepareClientDelivery({
+      messageType: 'PROPOSAL', recipient: 'client@example.com', service: 'Website',
+      body: 'Synthetic proposal delivery test',
+    });
+    approveClientDelivery(prep.delivery.id, { decidedBy: 'unit-test' });
+    const result = await sendApprovedClientDelivery(prep.delivery.id, { idempotencyKey: 'gmail-client-delivery-test-1' });
+    expect(result.sent).toBe(true);
+    expect(result.providerMessageId).toBe('gmail-provider-message-123');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(url).toContain('/api/v3.1/tools/execute/GMAIL_SEND_EMAIL');
+    const payload = JSON.parse(options.body);
+    expect(payload.connected_account_id).toBe('gmail-test-account');
+    expect(payload.arguments.recipient_email).toBe('client@example.com');
+    expect(payload.arguments.body).toContain('Synthetic proposal delivery test');
+    expect(inboundMessages.list({ conversationId: result.delivery.conversation_id, limit: 20 }).some((row) => row.direction === 'outbound' && row.provider === 'gmail')).toBe(true);
+    vi.unstubAllGlobals();
+    delete process.env.COMPOSIO_API_KEY; delete process.env.COMPOSIO_USER_ID; delete process.env.COMPOSIO_GMAIL_ACCOUNT_ID;
   });
 
   it('fails when SMTP not configured', async () => {

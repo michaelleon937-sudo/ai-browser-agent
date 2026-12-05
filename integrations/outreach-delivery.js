@@ -171,7 +171,7 @@ export async function sendApprovedOutreach(messageId, {
     attempt = outreachAttempts.update(attempt.id, {
       status: 'FAILED',
       finishedAt,
-      errorMessage: 'No email transport configured (set COMPOSIO_API_KEY, COMPOSIO_USER_ID, COMPOSIO_GMAIL_ACCOUNT_ID, or SMTP settings)',
+      errorMessage: 'SMTP not configured; set COMPOSIO_API_KEY, COMPOSIO_USER_ID, and COMPOSIO_GMAIL_ACCOUNT_ID for Gmail, or configure SMTP settings',
     });
     assertOutreachStatusTransition('SENDING', 'FAILED');
     const failed = outreachMessages.updateStatus(message.id, 'FAILED');
