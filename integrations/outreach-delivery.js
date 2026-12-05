@@ -12,6 +12,7 @@ import {
   assertCanMarkContacted,
 } from '../database/index.js';
 import { computeOutreachContentHash } from './outreach-prep.js';
+import { gmailOutboundConfigured, sendGmailMessage } from './gmail-outbound.js';
 
 const OUTREACH_STATUS_TRANSITIONS = {
   DRAFT: new Set(['DRAFT', 'READY_FOR_APPROVAL']),
@@ -87,6 +88,13 @@ function latestApproval(messageId) {
 }
 
 async function createTransport() {
+  // Prefer the existing Gmail connection through Composio; retain SMTP fallback.
+  if (gmailOutboundConfigured()) {
+    return { sendMail: async ({ to, subject, text, html, from }) => {
+      const sent = await sendGmailMessage({ to, subject, text, html, from });
+      return { messageId: sent.providerMessageId, response: sent.response };
+    } };
+  }
   if (!config.notifications?.smtp?.host) return null;
   const nodemailer = (await import('nodemailer')).default;
   return nodemailer.createTransport({
@@ -163,7 +171,7 @@ export async function sendApprovedOutreach(messageId, {
     attempt = outreachAttempts.update(attempt.id, {
       status: 'FAILED',
       finishedAt,
-      errorMessage: 'SMTP not configured (set SMTP_HOST and related env vars)',
+      errorMessage: 'No email transport configured (set COMPOSIO_API_KEY, COMPOSIO_USER_ID, COMPOSIO_GMAIL_ACCOUNT_ID, or SMTP settings)',
     });
     assertOutreachStatusTransition('SENDING', 'FAILED');
     const failed = outreachMessages.updateStatus(message.id, 'FAILED');
@@ -178,11 +186,11 @@ export async function sendApprovedOutreach(messageId, {
   }
 
   try {
-    const from =
-      config.notifications.email.from ||
-      config.notifications.smtp.user ||
-      (transport ? 'phase6-test@localhost' : null);
-    if (!from) {
+    const gmailTransport = transport === undefined && gmailOutboundConfigured();
+    const from = gmailTransport
+      ? (process.env.COMPOSIO_GMAIL_FROM_EMAIL || undefined)
+      : (config.notifications.email.from || config.notifications.smtp.user || (transport ? 'phase6-test@localhost' : null));
+    if (!from && !gmailTransport) {
       throw new Error('NOTIFY_EMAIL_FROM or SMTP_USER required as From address');
     }
 

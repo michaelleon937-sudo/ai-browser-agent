@@ -10,6 +10,7 @@ describe('Composio runtime adapter', () => {
     process.env.COMPOSIO_HUBSPOT_ACCOUNT_ID = 'hubspot-test';
     process.env.COMPOSIO_GOOGLECALENDAR_ACCOUNT_ID = 'calendar-test';
     process.env.COMPOSIO_XERO_ACCOUNT_ID = 'xero-test';
+    process.env.COMPOSIO_GMAIL_ACCOUNT_ID = 'gmail-test';
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
   });
@@ -44,6 +45,16 @@ describe('Composio runtime adapter', () => {
     expect(body.version).toBe('latest');
     expect(body.arguments.email).toBe('synthetic@example.test');
     expect(options.headers['x-api-key']).toBe('test-key');
+  });
+
+  it('allows only explicitly configured Gmail operations through Composio', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ successful: true, data: { id: 'gmail-message-1' }, log_id: 'log_gmail_test' }), { status: 200 }));
+    const { executeComposioOperation } = await import('../../integrations/composio-runtime.js');
+    const result = await executeComposioOperation({ provider: 'gmail', operation: 'send_email', args: { recipient_email: 'internal-test@example.test', subject: 'Preview test', body: 'Synthetic test only' } });
+    expect(result.toolSlug).toBe('GMAIL_SEND_EMAIL');
+    const [, options] = fetchMock.mock.calls[0];
+    expect(JSON.parse(options.body).connected_account_id).toBe('gmail-test');
+    expect(JSON.parse(options.body).arguments.recipient_email).toBe('internal-test@example.test');
   });
 
   it('denies unknown providers and operations before network access', async () => {

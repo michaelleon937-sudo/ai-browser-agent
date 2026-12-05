@@ -9,6 +9,7 @@ const PROVIDER_CONFIG = Object.freeze({
   hubspot: { accountEnv: 'COMPOSIO_HUBSPOT_ACCOUNT_ID', tools: { search_contacts: 'HUBSPOT_SEARCH_CONTACTS_BY_CRITERIA', create_contact: 'HUBSPOT_CREATE_CONTACT', update_contact: 'HUBSPOT_UPDATE_CONTACT', read_contact: 'HUBSPOT_READ_CONTACT' } },
   googlecalendar: { accountEnv: 'COMPOSIO_GOOGLECALENDAR_ACCOUNT_ID', tools: { create_event: 'GOOGLECALENDAR_CREATE_EVENT', get_event: 'GOOGLECALENDAR_EVENTS_GET', patch_event: 'GOOGLECALENDAR_PATCH_EVENT', delete_event: 'GOOGLECALENDAR_DELETE_EVENT' } },
   xero: { accountEnv: 'COMPOSIO_XERO_ACCOUNT_ID', tools: { create_draft_invoice: 'XERO_CREATE_INVOICE', get_invoice: 'XERO_GET_INVOICE' } },
+  gmail: { accountEnv: 'COMPOSIO_GMAIL_ACCOUNT_ID', tools: { send_email: 'GMAIL_SEND_EMAIL', create_draft: 'GMAIL_CREATE_EMAIL_DRAFT', send_draft: 'GMAIL_SEND_DRAFT', get_profile: 'GMAIL_GET_PROFILE', list_threads: 'GMAIL_LIST_THREADS', fetch_emails: 'GMAIL_FETCH_EMAILS', list_history: 'GMAIL_LIST_HISTORY' } },
 });
 
 function configurationError(message) {
