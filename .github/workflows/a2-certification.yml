@@ -19,6 +19,10 @@ jobs:
       FFMPEG_BIN: /usr/bin/ffmpeg
       BLENDER_BIN: /usr/bin/blender
       LIBGL_ALWAYS_SOFTWARE: '1'
+      NOTIFY_WEBHOOK_URL: ''
+      SMTP_HOST: ''
+      NOTIFY_EMAIL_TO: ''
+      ALLOW_TEST_NOTIFICATIONS: 'false'
     steps:
       - name: Checkout exact commit
         uses: actions/checkout@v4

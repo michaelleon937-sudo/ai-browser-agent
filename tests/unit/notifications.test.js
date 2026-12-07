@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('node-fetch', () => ({ default: vi.fn() }));
 vi.mock('nodemailer', () => ({ default: { createTransport: vi.fn() } }));
@@ -12,6 +12,13 @@ describe('notifications', () => {
 beforeEach(() => {
 vi.clearAllMocks();
 delete process.env.NOTIFY_WEBHOOK_URL;
+delete process.env.ALLOW_TEST_NOTIFICATIONS;
+});
+
+afterEach(() => {
+  delete process.env.NOTIFY_WEBHOOK_URL;
+  delete process.env.ALLOW_TEST_NOTIFICATIONS;
+  vi.resetModules();
 });
 
 it('falls back to console logging when no channel is configured', async () => {
@@ -32,6 +39,7 @@ expect(fetch).not.toHaveBeenCalled();
 
 it('posts to the webhook when NOTIFY_WEBHOOK_URL is set', async () => {
 process.env.NOTIFY_WEBHOOK_URL = 'https://hooks.example.com/xyz';
+process.env.ALLOW_TEST_NOTIFICATIONS = 'true';
 fetch.mockResolvedValue({ ok: true, status: 200 });
 
 vi.resetModules();
@@ -55,6 +63,7 @@ expect(result.sent).toBe(true);
 
 it('does not throw when the webhook request fails', async () => {
 process.env.NOTIFY_WEBHOOK_URL = 'https://hooks.example.com/xyz';
+process.env.ALLOW_TEST_NOTIFICATIONS = 'true';
 fetch.mockResolvedValue({ ok: false, status: 500 });
 
 vi.resetModules();
