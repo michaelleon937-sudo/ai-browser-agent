@@ -3,6 +3,7 @@
 
 CREATE TABLE IF NOT EXISTS tasks (
   id                TEXT PRIMARY KEY,
+  tenant_id         TEXT NOT NULL DEFAULT 'legacy',
   name              TEXT NOT NULL,
   goal              TEXT NOT NULL,
   cron_expression   TEXT,
@@ -18,6 +19,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_next_run ON tasks (next_run_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_tenant_next_run ON tasks (tenant_id, next_run_at);
 
 CREATE TABLE IF NOT EXISTS runs (
   id             TEXT PRIMARY KEY,

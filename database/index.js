@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nanoid } from 'nanoid';
 import { config } from '../config/index.js';
+import { currentTenantId } from '../browser/tenant-context.js';
 
 // Idempotency rows written before tenant scoping existed carry this tenant, so
 // a replay of an old key still finds its original row instead of re-executing.
@@ -18,6 +19,10 @@ export const LEGACY_TENANT = 'legacy';
 
 
 let db = null;
+
+function currentTaskTenantId() {
+  return currentTenantId() || LEGACY_TENANT;
+}
 
 
 export function getDb() {
@@ -39,6 +44,7 @@ export function migrate() {
   // Rebuild the idempotency table before schema.sql runs, because schema.sql
   // creates an index on tenant_id. On a legacy database that column does not
   // exist yet, so creating the index first would fail.
+  migrateTaskTenantScope();
   migrateIdempotencyTenantScope();
 
   const schemaPath = fileURLToPath(new URL('./schema.sql', import.meta.url));
@@ -50,6 +56,22 @@ export function migrate() {
     INSERT OR IGNORE INTO tasks (id, name, goal, status, created_at, updated_at)
     VALUES ('ad-hoc', 'Ad-hoc run', '(ad-hoc — goal supplied at run time)', 'idle', ?, ?)
   `).run(now, now);
+}
+
+/**
+ * Add tenant ownership to scheduled/objective tasks without reassigning legacy
+ * rows. Existing tasks remain in the legacy namespace; newly-created tasks are
+ * attributed to the verified AsyncLocalStorage tenant.
+ */
+function migrateTaskTenantScope() {
+  const db = getDb();
+  const exists = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'").get();
+  if (!exists) return;
+  const columns = db.prepare('PRAGMA table_info(tasks)').all();
+  if (!columns.some((column) => column.name === 'tenant_id')) {
+    db.exec("ALTER TABLE tasks ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'legacy'");
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_tenant_next_run ON tasks (tenant_id, next_run_at)');
 }
 
 /**
@@ -109,17 +131,23 @@ export const tasks = {
   create({ name, goal, cronExpression, timezone, metadata }) {
     const id = nanoid(12);
     const now = new Date().toISOString();
+    const tenantId = currentTaskTenantId();
     getDb().prepare(`
-      INSERT INTO tasks (id, name, goal, cron_expression, timezone, status, metadata_json, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'idle', ?, ?, ?)
-    `).run(id, name, goal, cronExpression || null, timezone || null, JSON.stringify(metadata || {}), now, now);
+      INSERT INTO tasks (id, tenant_id, name, goal, cron_expression, timezone, status, metadata_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?)
+    `).run(id, tenantId, name, goal, cronExpression || null, timezone || null, JSON.stringify(metadata || {}), now, now);
     return tasks.get(id);
   },
   get(id) {
-    return getDb().prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+    return getDb().prepare('SELECT * FROM tasks WHERE id = ? AND tenant_id = ?').get(id, currentTaskTenantId());
   },
   list({ limit = 100 } = {}) {
-    return getDb().prepare('SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?').all(limit);
+    return getDb().prepare('SELECT * FROM tasks WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?')
+      .all(currentTaskTenantId(), limit);
+  },
+  listTenantIds() {
+    return getDb().prepare('SELECT DISTINCT tenant_id FROM tasks ORDER BY tenant_id')
+      .all().map((row) => row.tenant_id);
   },
   update(id, { name, goal, cronExpression, timezone, nextRunAt, metadata } = {}) {
     const current = tasks.get(id);
@@ -128,7 +156,7 @@ export const tasks = {
       UPDATE tasks SET
         name = ?, goal = ?, cron_expression = ?, timezone = ?, next_run_at = ?,
         metadata_json = ?, updated_at = ?
-      WHERE id = ?
+      WHERE id = ? AND tenant_id = ?
     `).run(
       name ?? current.name,
       goal ?? current.goal,
@@ -138,6 +166,7 @@ export const tasks = {
       metadata ? JSON.stringify(metadata) : current.metadata_json,
       new Date().toISOString(),
       id,
+      currentTaskTenantId(),
     );
     return tasks.get(id);
   },
@@ -146,7 +175,7 @@ export const tasks = {
     if (!current) return null;
     getDb().prepare(`
       UPDATE tasks SET status = ?, last_run_at = ?, last_status = ?, error_message = ?, updated_at = ?
-      WHERE id = ?
+      WHERE id = ? AND tenant_id = ?
     `).run(
       status,
       extra.lastRunAt ?? current.last_run_at,
@@ -154,23 +183,27 @@ export const tasks = {
       extra.errorMessage ?? null,
       new Date().toISOString(),
       id,
+      currentTaskTenantId(),
     );
+    return tasks.get(id);
   },
   setNextRun(id, nextRunAt) {
-    getDb().prepare('UPDATE tasks SET next_run_at = ?, updated_at = ? WHERE id = ?')
-      .run(nextRunAt, new Date().toISOString(), id);
+    getDb().prepare('UPDATE tasks SET next_run_at = ?, updated_at = ? WHERE id = ? AND tenant_id = ?')
+      .run(nextRunAt, new Date().toISOString(), id, currentTaskTenantId());
   },
   dueForRun(nowIso) {
     return getDb().prepare(`
       SELECT * FROM tasks
-      WHERE cron_expression IS NOT NULL
+      WHERE tenant_id = ?
+        AND cron_expression IS NOT NULL
         AND next_run_at IS NOT NULL
         AND next_run_at <= ?
       ORDER BY next_run_at ASC
-    `).all(nowIso);
+    `).all(currentTaskTenantId(), nowIso);
   },
   remove(id) {
-    getDb().prepare('DELETE FROM tasks WHERE id = ?').run(id);
+    getDb().prepare('DELETE FROM tasks WHERE id = ? AND tenant_id = ?')
+      .run(id, currentTaskTenantId());
   },
 };
 

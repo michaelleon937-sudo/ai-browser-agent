@@ -6,7 +6,8 @@
 
 
 import cronParser from 'cron-parser';
-import { tasks, runs } from '../database/index.js';
+import { tasks, runs, LEGACY_TENANT } from '../database/index.js';
+import { withTenant } from '../browser/tenant-context.js';
 import { runAgent } from '../agent/index.js';
 import { config } from '../config/index.js';
 import { notify } from '../notifications/index.js';
@@ -39,14 +40,23 @@ async function tick() {
   if (ticking) return; // avoid overlapping ticks if a run is slow to enqueue
   ticking = true;
   try {
-    const due = tasks.dueForRun(new Date().toISOString());
-    for (const task of due) {
-      try {
-        await runDueTask(task);
-      } catch (err) {
-        console.error(`[scheduler] task ${task.id} failed to run:`, err);
-        notify({ level: 'error', subject: `Scheduler error: ${task.name}`, body: err.message });
-      }
+    const nowIso = new Date().toISOString();
+    // Visit each tenant partition explicitly. Legacy remains unbound so
+    // single-tenant browser sessions retain their historical behaviour.
+    for (const tenantId of tasks.listTenantIds()) {
+      const runTenantQueue = async () => {
+        const due = tasks.dueForRun(nowIso);
+        for (const task of due) {
+          try {
+            await runDueTask(task);
+          } catch (err) {
+            console.error(`[scheduler] task ${task.id} failed to run:`, err);
+            notify({ level: 'error', subject: `Scheduler error: ${task.name}`, body: err.message });
+          }
+        }
+      };
+      if (tenantId === LEGACY_TENANT) await runTenantQueue();
+      else await withTenant(tenantId, runTenantQueue);
     }
   } finally {
     ticking = false;
