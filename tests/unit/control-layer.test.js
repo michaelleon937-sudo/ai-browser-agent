@@ -1,5 +1,5 @@
 // tests/unit/control-layer.test.js
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -52,6 +52,10 @@ beforeAll(async () => {
   app = express();
   app.use(express.json());
   app.use('/api/control/v1', createControlRouter());
+});
+
+afterEach(() => {
+  delete process.env.NEXORA_AGENT_SHARED_SECRET;
 });
 
 afterAll(() => {
