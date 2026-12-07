@@ -37,6 +37,20 @@ expect(fetch).not.toHaveBeenCalled();
 
 });
 
+it('suppresses configured external channels by default in test mode', async () => {
+  process.env.NODE_ENV = 'test';
+  process.env.NOTIFY_WEBHOOK_URL = 'https://hooks.example.com/xyz';
+  delete process.env.ALLOW_TEST_NOTIFICATIONS;
+
+  vi.resetModules();
+  const { notify } = await import('../../notifications/index.js');
+  const result = await notify({ subject: 'must not send', body: 'test payload' });
+
+  expect(fetch).not.toHaveBeenCalled();
+  expect(result.sent).toBe(false);
+  expect(result.reason).toMatch(/disabled in test mode/);
+});
+
 it('posts to the webhook when NOTIFY_WEBHOOK_URL is set', async () => {
 process.env.NOTIFY_WEBHOOK_URL = 'https://hooks.example.com/xyz';
 process.env.ALLOW_TEST_NOTIFICATIONS = 'true';
