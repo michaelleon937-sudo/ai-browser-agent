@@ -13,6 +13,8 @@ let createControlRouter;
 let tmpDbPath;
 let app;
 let token;
+let signTenantToken;
+const TENANT_SECRET = 'control-layer-tenant-secret-for-unit-tests-32-bytes';
 
 async function request(method, url, { headers = {}, body } = {}) {
   const server = await new Promise((resolve) => {
@@ -46,6 +48,7 @@ beforeAll(async () => {
   ({ migrate, closeDb, tasks, runs, operatorAuditLog, controlIdempotency } = await import('../../database/index.js'));
   migrate();
   ({ createControlRouter } = await import('../../control/index.js'));
+  ({ signTenantToken } = await import('../../control/tenant-auth.js'));
   app = express();
   app.use(express.json());
   app.use('/api/control/v1', createControlRouter());
@@ -54,6 +57,7 @@ beforeAll(async () => {
 afterAll(() => {
   try { closeDb(); } catch {}
   try { fs.unlinkSync(tmpDbPath); } catch {}
+  delete process.env.NEXORA_AGENT_SHARED_SECRET;
 });
 
 describe('policy', () => {
@@ -131,6 +135,7 @@ describe('forbidden and idempotency', () => {
   });
 
   it('the same key from two tenants does not replay across tenants', async () => {
+    process.env.NEXORA_AGENT_SHARED_SECRET = TENANT_SECRET;
     const key = `shared-${Date.now()}`;
     const body = { name: 'Scoped Task', goal: 'noop' };
 
@@ -138,7 +143,7 @@ describe('forbidden and idempotency', () => {
       headers: {
         Authorization: `Bearer ${token}`,
         'Idempotency-Key': key,
-        'X-Tenant-Id': 'tenant-a',
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-a' }, TENANT_SECRET),
       },
       body,
     });
@@ -151,7 +156,7 @@ describe('forbidden and idempotency', () => {
       headers: {
         Authorization: `Bearer ${token}`,
         'Idempotency-Key': key,
-        'X-Tenant-Id': 'tenant-b',
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-b' }, TENANT_SECRET),
       },
       body,
     });
@@ -172,12 +177,26 @@ describe('forbidden and idempotency', () => {
     expect(aReplay.json.result.task.id).toBe(a.json.result.task.id);
   });
 
+  it('rejects unsigned tenant headers when multi-tenant authentication is enabled', async () => {
+    process.env.NEXORA_AGENT_SHARED_SECRET = TENANT_SECRET;
+    const res = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': `unsigned-${Date.now()}`,
+        'X-Tenant-Id': 'tenant-attacker',
+      },
+      body: { name: 'Unsigned tenant', goal: 'must reject' },
+    });
+    expect(res.status).toBe(401);
+  });
+
   it('records the tenant on the audit trail', async () => {
+    process.env.NEXORA_AGENT_SHARED_SECRET = TENANT_SECRET;
     const res = await request('POST', '/api/control/v1/tools/agent.create_task', {
       headers: {
         Authorization: `Bearer ${token}`,
         'Idempotency-Key': `audit-${Date.now()}`,
-        'X-Tenant-Id': 'tenant-audit',
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-audit' }, TENANT_SECRET),
       },
       body: { name: 'Audited', goal: 'noop' },
     });

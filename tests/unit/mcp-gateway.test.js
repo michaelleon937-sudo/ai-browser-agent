@@ -9,6 +9,8 @@ const invokeControlTool = vi.fn(async ({ toolName, args, idempotencyKey, source 
 }));
 
 const registeredTools = [];
+let signTenantToken;
+const TENANT_SECRET = 'mcp-tenant-secret-for-unit-tests-at-least-32-bytes';
 
 vi.mock('../../control/invoke.js', () => ({
   invokeControlTool,
@@ -131,6 +133,8 @@ describe('Remote MCP Gateway', () => {
     registeredTools.length = 0;
     invokeControlTool.mockClear();
     process.env.CONTROL_TOKEN = 'mcp-test-token';
+    process.env.NEXORA_AGENT_SHARED_SECRET = TENANT_SECRET;
+    ({ signTenantToken } = await import('../../control/tenant-auth.js'));
 
     ({ MCP_TOOL_DEFINITIONS, createMcpServerInstance, mountMcp } = await import('../../mcp/server.js'));
   });
@@ -198,7 +202,7 @@ describe('Remote MCP Gateway', () => {
 
     await createTask.handler(
       { name: 'MCP task', goal: 'test' },
-      { requestInfo: { headers: { 'idempotency-key': 'mcp-idem-1' } } },
+      { requestInfo: { headers: { 'idempotency-key': 'mcp-idem-1', 'x-nexora-tenant-token': signTenantToken({ tenantId: 'legacy' }, TENANT_SECRET) } } },
     );
 
     expect(invokeControlTool).toHaveBeenCalledWith({
@@ -214,14 +218,14 @@ describe('Remote MCP Gateway', () => {
     });
   });
 
-  it('propagates the tenant from the request header, not from tool args', async () => {
+  it('propagates the verified tenant token, not a tenant value from tool args', async () => {
     invokeControlTool.mockClear();
     createMcpServerInstance();
     const createTask = registeredTools.find((tool) => tool.name === 'agent_create_task');
 
     await createTask.handler(
       { name: 'MCP task', goal: 'test', tenantId: 'attacker-tenant' },
-      { requestInfo: { headers: { 'x-tenant-id': 'tenant-a', 'idempotency-key': 'k1' } } },
+      { requestInfo: { headers: { 'x-nexora-tenant-token': signTenantToken({ tenantId: 'tenant-a' }, TENANT_SECRET), 'idempotency-key': 'k1' } } },
     );
 
     const call = invokeControlTool.mock.calls[0][0];
@@ -231,7 +235,7 @@ describe('Remote MCP Gateway', () => {
     expect(call.args.tenantId).toBe('attacker-tenant');
   });
 
-  it('rejects an invalid tenant header rather than trusting it', async () => {
+  it('rejects unsigned tenant headers rather than trusting them', async () => {
     invokeControlTool.mockClear();
     createMcpServerInstance();
     const createTask = registeredTools.find((tool) => tool.name === 'agent_create_task');
@@ -241,7 +245,7 @@ describe('Remote MCP Gateway', () => {
       { requestInfo: { headers: { 'x-tenant-id': '../../etc', 'idempotency-key': 'k2' } } },
     );
 
-    expect(invokeControlTool.mock.calls[0][0].tenantId).toBe('legacy');
+    expect(invokeControlTool).not.toHaveBeenCalled();
   });
 
   it('uses CONTROL_TOKEN bearer authentication for /mcp while leaving /mcp/health unauthenticated', async () => {
