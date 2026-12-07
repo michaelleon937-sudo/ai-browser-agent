@@ -1,0 +1,65 @@
+import { describe, it, expect } from 'vitest';
+import { createAgentRegistry } from '../../orchestration/agent-registry.js';
+
+describe('specialist agent registry', () => {
+  it('registers and discovers specialists by capability and tool', () => {
+    const registry = createAgentRegistry([{
+      id: 'web_research', capabilities: ['research'], allowedTools: ['search.web'],
+      handlers: { 'search.web': async ({ query }) => ({ query }) },
+    }]);
+    expect(registry.resolve({ capability: 'research', tool: 'search.web' })).toBe('web_research');
+    expect(registry.find({ capability: 'research' })).toHaveLength(1);
+  });
+
+  it('denies tools outside the specialist allowlist', async () => {
+    const registry = createAgentRegistry([{
+      id: 'limited_agent', capabilities: ['research'], allowedTools: ['search.web'],
+      handlers: { 'search.web': async () => ({ ok: true }) },
+    }]);
+    await expect(registry.execute('limited_agent', 'payments.charge', {})).rejects.toMatchObject({ code: 'AGENT_TOOL_DENIED' });
+  });
+
+  it('enforces specialist concurrency and releases slots after completion', async () => {
+    let release;
+    const registry = createAgentRegistry([{
+      id: 'single_worker', capabilities: ['research'], allowedTools: ['search.web'], maxConcurrent: 1,
+      handlers: { 'search.web': () => new Promise((resolve) => { release = resolve; }) },
+    }]);
+    const running = registry.execute('single_worker', 'search.web', {});
+    await Promise.resolve();
+    await expect(registry.execute('single_worker', 'search.web', {})).rejects.toMatchObject({ code: 'AGENT_BUSY', retryable: true });
+    release({ ok: true });
+    await running;
+    expect(registry.authorize('single_worker', 'search.web').allowed).toBe(true);
+  });
+
+  it('does not execute approval-gated tools before explicit approval', async () => {
+    let calls = 0;
+    const registry = createAgentRegistry([{
+      id: 'gated_agent', capabilities: ['delivery'], allowedTools: ['delivery.publish'],
+      requiresApprovalFor: ['delivery.publish'],
+      handlers: { 'delivery.publish': async () => { calls++; return { published: true }; } },
+    }]);
+    await expect(registry.execute('gated_agent', 'delivery.publish', {})).rejects.toMatchObject({ code: 'AGENT_APPROVAL_REQUIRED', requiresHumanApproval: true });
+    expect(calls).toBe(0);
+    await expect(registry.execute('gated_agent', 'delivery.publish', {}, { approved: true })).resolves.toEqual({ published: true });
+    expect(calls).toBe(1);
+  });
+
+  it('requires handlers for every explicitly allowed tool', () => {
+    expect(() => createAgentRegistry([{
+      id: 'bad_agent', capabilities: ['research'], allowedTools: ['search.web'], handlers: {},
+    }])).toThrow(/no handler/);
+  });
+});
+
+
+it('requires explicit approval for tools marked sensitive', async () => {
+  const registry = createAgentRegistry([{
+    id: 'approval_agent', capabilities: ['delivery'], allowedTools: ['delivery.send'],
+    requiresApprovalFor: ['delivery.send'],
+    handlers: { 'delivery.send': async () => ({ sent: true }) },
+  }]);
+  await expect(registry.execute('approval_agent', 'delivery.send', {})).rejects.toMatchObject({ code: 'AGENT_APPROVAL_REQUIRED' });
+  await expect(registry.execute('approval_agent', 'delivery.send', {}, { approved: true })).resolves.toEqual({ sent: true });
+});
