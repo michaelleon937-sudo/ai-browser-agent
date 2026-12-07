@@ -173,7 +173,7 @@ describe('forbidden and idempotency', () => {
       headers: {
         Authorization: `Bearer ${token}`,
         'Idempotency-Key': key,
-        'X-Tenant-Id': 'tenant-a',
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-a' }, TENANT_SECRET),
       },
       body,
     });
