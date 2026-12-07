@@ -8,6 +8,8 @@ import { hostHeaderValidation } from '@modelcontextprotocol/express';
 import { MCP_TOOL_DEFINITIONS } from './tools.js';
 import { mcpBearerAuth, isMcpTokenConfigured } from './auth.js';
 import { invokeControlTool } from '../control/invoke.js';
+import { LEGACY_TENANT } from '../database/index.js';
+import { tenantFromHeaders } from '../browser/tenant-context.js';
 import { config } from '../config/index.js';
 
 function buildAllowedHosts() {
@@ -67,10 +69,17 @@ function createMcpServerInstance() {
         const toolArgs = { ...(args || {}) };
         delete toolArgs.idempotencyKey;
 
+        // Tenant identity arrives on the request, never from tool args, so a
+        // model cannot choose which tenant's data it acts on. An absent header
+        // falls back to LEGACY_TENANT for single-tenant installs, matching the
+        // behaviour of everything written before tenant scoping existed.
+        const tenantId = tenantFromHeaders(headers) || LEGACY_TENANT;
+
         const outcome = await invokeControlTool({
           toolName: def.controlName,
           args: toolArgs,
-          operatorId: 'mcp-operator',
+          operatorId: `mcp:${tenantId}`,
+          tenantId,
           idempotencyKey: idempotencyKey ? String(idempotencyKey) : null,
           source: 'mcp',
         });

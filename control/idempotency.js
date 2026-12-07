@@ -18,12 +18,15 @@ export function parseStoredResult(row) {
   }
 }
 
-export function lookupIdempotency(key) {
+// Every helper takes tenantId. Keys are only unique per tenant, so an
+// unscoped lookup would resolve another tenant's row.
+
+export function lookupIdempotency(key, tenantId) {
   if (!key) return null;
-  return controlIdempotency.getByKey(key);
+  return controlIdempotency.getByKey(key, tenantId);
 }
 
-export function beginIdempotency({ idempotencyKey, operatorId, toolName, requestHash }) {
+export function beginIdempotency({ idempotencyKey, operatorId, toolName, requestHash, tenantId }) {
   return controlIdempotency.create({
     idempotencyKey,
     operatorId,
@@ -31,9 +34,10 @@ export function beginIdempotency({ idempotencyKey, operatorId, toolName, request
     requestHash,
     status: 'started',
     result: null,
+    tenantId,
   });
 }
 
-export function completeIdempotency(key, { status, result }) {
-  return controlIdempotency.update(key, { status, result });
+export function completeIdempotency(key, { status, result }, tenantId) {
+  return controlIdempotency.update(key, { status, result }, tenantId);
 }
