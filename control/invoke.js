@@ -13,6 +13,7 @@ import {
   parseStoredResult,
 } from './idempotency.js';
 import { LEGACY_TENANT } from '../database/index.js';
+import { withTenant } from '../browser/tenant-context.js';
 import { agentTools } from './tools/agent.js';
 import { browserTools } from './tools/browser.js';
 import { githubTools } from './tools/github.js';
@@ -65,7 +66,15 @@ async function runTool(toolName, args, ctx) {
     err.status = policy.status || 403;
     throw err;
   }
-  return TOOLS[toolName](args, ctx);
+  // Bind the tenant for the duration of the tool call. Browser tools reach
+  // the session registry through AsyncLocalStorage rather than taking a tenant
+  // argument, so without this binding every tool would use the shared legacy
+  // context and tenant isolation would silently not apply. The legacy tenant is
+  // left unbound so single-tenant installs keep their existing behaviour.
+  if (!ctx.tenantId || ctx.tenantId === LEGACY_TENANT) {
+    return TOOLS[toolName](args, ctx);
+  }
+  return withTenant(ctx.tenantId, () => TOOLS[toolName](args, ctx));
 }
 
 export async function invokeControlTool(opts = {}) {
@@ -139,7 +148,7 @@ export async function invokeControlTool(opts = {}) {
       });
     }
 
-    const result = await runTool(toolName, args, { operatorId, requestId, source });
+    const result = await runTool(toolName, args, { operatorId, requestId, source, tenantId });
     if (isMutatingTool(toolName) && idempotencyKey) {
       completeIdempotency(idempotencyKey, { status: 'completed', result }, tenantId);
     }
