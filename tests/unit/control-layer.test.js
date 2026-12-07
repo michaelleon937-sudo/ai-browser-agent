@@ -127,7 +127,64 @@ describe('forbidden and idempotency', () => {
     });
     expect(second.json.replayed).toBe(true);
     expect(second.json.result.task.id).toBe(first.json.result.task.id);
-    expect(controlIdempotency.getByKey(key)).toBeTruthy();
+    expect(controlIdempotency.getByKey(key, 'legacy')).toBeTruthy();
+  });
+
+  it('the same key from two tenants does not replay across tenants', async () => {
+    const key = `shared-${Date.now()}`;
+    const body = { name: 'Scoped Task', goal: 'noop' };
+
+    const a = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': key,
+        'X-Tenant-Id': 'tenant-a',
+      },
+      body,
+    });
+    expect(a.status).toBe(200);
+    expect(a.json.replayed).toBeUndefined();
+
+    // tenant-b reuses the key. It must run its own call, not receive tenant-a's
+    // stored result.
+    const b = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': key,
+        'X-Tenant-Id': 'tenant-b',
+      },
+      body,
+    });
+    expect(b.status).toBe(200);
+    expect(b.json.replayed).toBeUndefined();
+    expect(b.json.result.task.id).not.toBe(a.json.result.task.id);
+
+    // Each tenant still replays its own row.
+    const aReplay = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': key,
+        'X-Tenant-Id': 'tenant-a',
+      },
+      body,
+    });
+    expect(aReplay.json.replayed).toBe(true);
+    expect(aReplay.json.result.task.id).toBe(a.json.result.task.id);
+  });
+
+  it('records the tenant on the audit trail', async () => {
+    const res = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': `audit-${Date.now()}`,
+        'X-Tenant-Id': 'tenant-audit',
+      },
+      body: { name: 'Audited', goal: 'noop' },
+    });
+    expect(res.status).toBe(200);
+
+    const row = operatorAuditLog.listRecent({ limit: 1 })[0];
+    expect(JSON.parse(row.details).tenantId).toBe('tenant-audit');
   });
 });
 
