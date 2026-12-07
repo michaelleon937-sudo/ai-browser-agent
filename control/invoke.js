@@ -12,6 +12,8 @@ import {
   completeIdempotency,
   parseStoredResult,
 } from './idempotency.js';
+import { LEGACY_TENANT } from '../database/index.js';
+import { withTenant } from '../browser/tenant-context.js';
 import { agentTools } from './tools/agent.js';
 import { browserTools } from './tools/browser.js';
 import { githubTools } from './tools/github.js';
@@ -64,7 +66,15 @@ async function runTool(toolName, args, ctx) {
     err.status = policy.status || 403;
     throw err;
   }
-  return TOOLS[toolName](args, ctx);
+  // Bind the tenant for the duration of the tool call. Browser tools reach
+  // the session registry through AsyncLocalStorage rather than taking a tenant
+  // argument, so without this binding every tool would use the shared legacy
+  // context and tenant isolation would silently not apply. The legacy tenant is
+  // left unbound so single-tenant installs keep their existing behaviour.
+  if (!ctx.tenantId || ctx.tenantId === LEGACY_TENANT) {
+    return TOOLS[toolName](args, ctx);
+  }
+  return withTenant(ctx.tenantId, () => TOOLS[toolName](args, ctx));
 }
 
 export async function invokeControlTool(opts = {}) {
@@ -74,13 +84,17 @@ export async function invokeControlTool(opts = {}) {
   const requestId = opts.requestId || nanoid(12);
   const idempotencyKey = opts.idempotencyKey || null;
   const source = opts.source || 'control';
+  // Idempotency keys are unique per tenant, so the tenant must be known before
+  // any lookup or insert. A call with no tenant is attributed to LEGACY_TENANT
+  // rather than silently sharing the default operator's key space.
+  const tenantId = opts.tenantId || LEGACY_TENANT;
   const auditBase = {
     operatorId,
     toolName,
     requestId,
     idempotencyKey,
     action: `tool:${toolName}`,
-    details: { source },
+    details: { source, tenantId },
   };
 
   if (!toolName) {
@@ -111,7 +125,7 @@ export async function invokeControlTool(opts = {}) {
           body: { ok: false, error: 'Idempotency-Key header is required for mutating tools', requestId },
         };
       }
-      const existing = lookupIdempotency(idempotencyKey);
+      const existing = lookupIdempotency(idempotencyKey, tenantId);
       if (existing) {
         const parsed = parseStoredResult(existing);
         recordAudit({
@@ -130,12 +144,13 @@ export async function invokeControlTool(opts = {}) {
         operatorId,
         toolName,
         requestHash: hashRequest(toolName, args),
+        tenantId,
       });
     }
 
-    const result = await runTool(toolName, args, { operatorId, requestId, source });
+    const result = await runTool(toolName, args, { operatorId, requestId, source, tenantId });
     if (isMutatingTool(toolName) && idempotencyKey) {
-      completeIdempotency(idempotencyKey, { status: 'completed', result });
+      completeIdempotency(idempotencyKey, { status: 'completed', result }, tenantId);
     }
     recordAudit({
       ...auditBase,
@@ -149,8 +164,8 @@ export async function invokeControlTool(opts = {}) {
       body: { ok: true, tool: toolName, requestId, result },
     };
   } catch (err) {
-    if (isMutatingTool(toolName) && idempotencyKey && lookupIdempotency(idempotencyKey)) {
-      completeIdempotency(idempotencyKey, { status: 'failed', result: { error: err.message } });
+    if (isMutatingTool(toolName) && idempotencyKey && lookupIdempotency(idempotencyKey, tenantId)) {
+      completeIdempotency(idempotencyKey, { status: 'failed', result: { error: err.message } }, tenantId);
     }
     const status = err.status || 500;
     recordAudit({

@@ -11,9 +11,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nanoid } from 'nanoid';
 import { config } from '../config/index.js';
+import { currentTenantId } from '../browser/tenant-context.js';
+
+// Idempotency rows written before tenant scoping existed carry this tenant, so
+// a replay of an old key still finds its original row instead of re-executing.
+export const LEGACY_TENANT = 'legacy';
 
 
 let db = null;
+
+function currentTaskTenantId() {
+  return currentTenantId() || LEGACY_TENANT;
+}
 
 
 export function getDb() {
@@ -32,6 +41,12 @@ export function closeDb() {
 
 
 export function migrate() {
+  // Rebuild the idempotency table before schema.sql runs, because schema.sql
+  // creates an index on tenant_id. On a legacy database that column does not
+  // exist yet, so creating the index first would fail.
+  migrateTaskTenantScope();
+  migrateIdempotencyTenantScope();
+
   const schemaPath = fileURLToPath(new URL('./schema.sql', import.meta.url));
   const sql = fs.readFileSync(schemaPath, 'utf8');
   getDb().exec(sql);
@@ -43,23 +58,96 @@ export function migrate() {
   `).run(now, now);
 }
 
+/**
+ * Add tenant ownership to scheduled/objective tasks without reassigning legacy
+ * rows. Existing tasks remain in the legacy namespace; newly-created tasks are
+ * attributed to the verified AsyncLocalStorage tenant.
+ */
+function migrateTaskTenantScope() {
+  const db = getDb();
+  const exists = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'").get();
+  if (!exists) return;
+  const columns = db.prepare('PRAGMA table_info(tasks)').all();
+  if (!columns.some((column) => column.name === 'tenant_id')) {
+    db.exec("ALTER TABLE tasks ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'legacy'");
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_tenant_next_run ON tasks (tenant_id, next_run_at)');
+}
+
+/**
+ * Scope idempotency keys per tenant.
+ *
+ * The original table made idempotency_key globally UNIQUE and every MCP call
+ * was attributed to the single hardcoded operator 'mcp-operator'. A key
+ * replayed by tenant B therefore collided with tenant A's row: B was either
+ * handed A's stored result (cross-tenant read) or rejected as a conflict,
+ * depending on the request hash. The key has to be unique per tenant instead.
+ *
+ * SQLite cannot drop a UNIQUE constraint in place, so the table is rebuilt.
+ * Existing rows are preserved and attributed to a legacy tenant, so a replay
+ * of a key issued before this change still finds its original row.
+ */
+function migrateIdempotencyTenantScope() {
+  const db = getDb();
+  const exists = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='control_idempotency'")
+    .get();
+  // Fresh database: schema.sql will create the table with tenant_id already.
+  if (!exists) return;
+
+  const columns = db.prepare('PRAGMA table_info(control_idempotency)').all();
+  if (columns.some((c) => c.name === 'tenant_id')) return;
+
+  db.exec(`
+    BEGIN;
+    CREATE TABLE control_idempotency_new (
+      id                TEXT PRIMARY KEY,
+      tenant_id         TEXT NOT NULL DEFAULT 'legacy',
+      idempotency_key   TEXT NOT NULL,
+      operator_id       TEXT NOT NULL,
+      tool_name         TEXT NOT NULL,
+      request_hash      TEXT NOT NULL,
+      status            TEXT NOT NULL,
+      result            TEXT,
+      created_at        TEXT NOT NULL,
+      updated_at        TEXT NOT NULL,
+      UNIQUE (tenant_id, idempotency_key)
+    );
+    INSERT INTO control_idempotency_new
+      (id, tenant_id, idempotency_key, operator_id, tool_name, request_hash, status, result, created_at, updated_at)
+      SELECT id, 'legacy', idempotency_key, operator_id, tool_name, request_hash, status, result, created_at, updated_at
+      FROM control_idempotency;
+    DROP TABLE control_idempotency;
+    ALTER TABLE control_idempotency_new RENAME TO control_idempotency;
+    CREATE INDEX IF NOT EXISTS idx_control_idempotency_tool ON control_idempotency (tool_name);
+    CREATE INDEX IF NOT EXISTS idx_control_idempotency_tenant ON control_idempotency (tenant_id, idempotency_key);
+    COMMIT;
+  `);
+}
+
 
 // ── tasks ──────────────────────────────────────────────────────────
 export const tasks = {
   create({ name, goal, cronExpression, timezone, metadata }) {
     const id = nanoid(12);
     const now = new Date().toISOString();
+    const tenantId = currentTaskTenantId();
     getDb().prepare(`
-      INSERT INTO tasks (id, name, goal, cron_expression, timezone, status, metadata_json, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'idle', ?, ?, ?)
-    `).run(id, name, goal, cronExpression || null, timezone || null, JSON.stringify(metadata || {}), now, now);
+      INSERT INTO tasks (id, tenant_id, name, goal, cron_expression, timezone, status, metadata_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?)
+    `).run(id, tenantId, name, goal, cronExpression || null, timezone || null, JSON.stringify(metadata || {}), now, now);
     return tasks.get(id);
   },
   get(id) {
-    return getDb().prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+    return getDb().prepare('SELECT * FROM tasks WHERE id = ? AND tenant_id = ?').get(id, currentTaskTenantId());
   },
   list({ limit = 100 } = {}) {
-    return getDb().prepare('SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?').all(limit);
+    return getDb().prepare('SELECT * FROM tasks WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?')
+      .all(currentTaskTenantId(), limit);
+  },
+  listTenantIds() {
+    return getDb().prepare('SELECT DISTINCT tenant_id FROM tasks ORDER BY tenant_id')
+      .all().map((row) => row.tenant_id);
   },
   update(id, { name, goal, cronExpression, timezone, nextRunAt, metadata } = {}) {
     const current = tasks.get(id);
@@ -68,7 +156,7 @@ export const tasks = {
       UPDATE tasks SET
         name = ?, goal = ?, cron_expression = ?, timezone = ?, next_run_at = ?,
         metadata_json = ?, updated_at = ?
-      WHERE id = ?
+      WHERE id = ? AND tenant_id = ?
     `).run(
       name ?? current.name,
       goal ?? current.goal,
@@ -78,6 +166,7 @@ export const tasks = {
       metadata ? JSON.stringify(metadata) : current.metadata_json,
       new Date().toISOString(),
       id,
+      currentTaskTenantId(),
     );
     return tasks.get(id);
   },
@@ -86,7 +175,7 @@ export const tasks = {
     if (!current) return null;
     getDb().prepare(`
       UPDATE tasks SET status = ?, last_run_at = ?, last_status = ?, error_message = ?, updated_at = ?
-      WHERE id = ?
+      WHERE id = ? AND tenant_id = ?
     `).run(
       status,
       extra.lastRunAt ?? current.last_run_at,
@@ -94,23 +183,27 @@ export const tasks = {
       extra.errorMessage ?? null,
       new Date().toISOString(),
       id,
+      currentTaskTenantId(),
     );
+    return tasks.get(id);
   },
   setNextRun(id, nextRunAt) {
-    getDb().prepare('UPDATE tasks SET next_run_at = ?, updated_at = ? WHERE id = ?')
-      .run(nextRunAt, new Date().toISOString(), id);
+    getDb().prepare('UPDATE tasks SET next_run_at = ?, updated_at = ? WHERE id = ? AND tenant_id = ?')
+      .run(nextRunAt, new Date().toISOString(), id, currentTaskTenantId());
   },
   dueForRun(nowIso) {
     return getDb().prepare(`
       SELECT * FROM tasks
-      WHERE cron_expression IS NOT NULL
+      WHERE tenant_id = ?
+        AND cron_expression IS NOT NULL
         AND next_run_at IS NOT NULL
         AND next_run_at <= ?
       ORDER BY next_run_at ASC
-    `).all(nowIso);
+    `).all(currentTaskTenantId(), nowIso);
   },
   remove(id) {
-    getDb().prepare('DELETE FROM tasks WHERE id = ?').run(id);
+    getDb().prepare('DELETE FROM tasks WHERE id = ? AND tenant_id = ?')
+      .run(id, currentTaskTenantId());
   },
 };
 
@@ -725,15 +818,16 @@ export const operatorAuditLog = {
 };
 
 export const controlIdempotency = {
-  create({ idempotencyKey, operatorId, toolName, requestHash, status, result }) {
+  create({ idempotencyKey, operatorId, toolName, requestHash, status, result, tenantId }) {
     const id = nanoid(14);
     const now = new Date().toISOString();
     getDb().prepare(`
       INSERT INTO control_idempotency
-        (id, idempotency_key, operator_id, tool_name, request_hash, status, result, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, tenant_id, idempotency_key, operator_id, tool_name, request_hash, status, result, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
+      tenantId || LEGACY_TENANT,
       idempotencyKey,
       operatorId,
       toolName,
@@ -743,23 +837,29 @@ export const controlIdempotency = {
       now,
       now,
     );
-    return controlIdempotency.getByKey(idempotencyKey);
+    return controlIdempotency.getByKey(idempotencyKey, tenantId);
   },
-  getByKey(key) {
-    return getDb().prepare('SELECT * FROM control_idempotency WHERE idempotency_key = ?').get(key);
+  // Scoped lookup: a key resolves only inside the tenant that issued it, so one
+  // tenant can never observe another tenant's stored result.
+  getByKey(key, tenantId) {
+    return getDb()
+      .prepare('SELECT * FROM control_idempotency WHERE idempotency_key = ? AND tenant_id = ?')
+      .get(key, tenantId || LEGACY_TENANT);
   },
-  update(key, { status, result }) {
-    const current = controlIdempotency.getByKey(key);
+  update(key, { status, result }, tenantId) {
+    const current = controlIdempotency.getByKey(key, tenantId);
     if (!current) return null;
     getDb().prepare(`
-      UPDATE control_idempotency SET status = ?, result = ?, updated_at = ? WHERE idempotency_key = ?
+      UPDATE control_idempotency SET status = ?, result = ?, updated_at = ?
+      WHERE idempotency_key = ? AND tenant_id = ?
     `).run(
       status !== undefined ? status : current.status,
       result !== undefined ? JSON.stringify(result) : current.result,
       new Date().toISOString(),
       key,
+      tenantId || LEGACY_TENANT,
     );
-    return controlIdempotency.getByKey(key);
+    return controlIdempotency.getByKey(key, tenantId);
   },
 };
 

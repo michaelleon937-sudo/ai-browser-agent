@@ -3,6 +3,7 @@
 
 CREATE TABLE IF NOT EXISTS tasks (
   id                TEXT PRIMARY KEY,
+  tenant_id         TEXT NOT NULL DEFAULT 'legacy',
   name              TEXT NOT NULL,
   goal              TEXT NOT NULL,
   cron_expression   TEXT,
@@ -18,6 +19,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_next_run ON tasks (next_run_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_tenant_next_run ON tasks (tenant_id, next_run_at);
 
 CREATE TABLE IF NOT EXISTS runs (
   id             TEXT PRIMARY KEY,
@@ -285,17 +287,20 @@ CREATE INDEX IF NOT EXISTS idx_operator_audit_tool ON operator_audit_log (tool_n
 
 CREATE TABLE IF NOT EXISTS control_idempotency (
   id                TEXT PRIMARY KEY,
-  idempotency_key   TEXT NOT NULL UNIQUE,
+  tenant_id         TEXT NOT NULL DEFAULT 'legacy',
+  idempotency_key   TEXT NOT NULL,
   operator_id       TEXT NOT NULL,
   tool_name         TEXT NOT NULL,
   request_hash      TEXT NOT NULL,
   status            TEXT NOT NULL,
   result            TEXT,
   created_at        TEXT NOT NULL,
-  updated_at        TEXT NOT NULL
+  updated_at        TEXT NOT NULL,
+  UNIQUE (tenant_id, idempotency_key)
 );
 
 CREATE INDEX IF NOT EXISTS idx_control_idempotency_tool ON control_idempotency (tool_name);
+CREATE INDEX IF NOT EXISTS idx_control_idempotency_tenant ON control_idempotency (tenant_id, idempotency_key);
 
 CREATE TABLE IF NOT EXISTS repair_sessions (
   id                TEXT PRIMARY KEY,

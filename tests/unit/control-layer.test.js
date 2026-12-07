@@ -1,5 +1,5 @@
 // tests/unit/control-layer.test.js
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,6 +13,8 @@ let createControlRouter;
 let tmpDbPath;
 let app;
 let token;
+let signTenantToken;
+const TENANT_SECRET = 'control-layer-tenant-secret-for-unit-tests-32-bytes';
 
 async function request(method, url, { headers = {}, body } = {}) {
   const server = await new Promise((resolve) => {
@@ -46,14 +48,20 @@ beforeAll(async () => {
   ({ migrate, closeDb, tasks, runs, operatorAuditLog, controlIdempotency } = await import('../../database/index.js'));
   migrate();
   ({ createControlRouter } = await import('../../control/index.js'));
+  ({ signTenantToken } = await import('../../control/tenant-auth.js'));
   app = express();
   app.use(express.json());
   app.use('/api/control/v1', createControlRouter());
 });
 
+afterEach(() => {
+  delete process.env.NEXORA_AGENT_SHARED_SECRET;
+});
+
 afterAll(() => {
   try { closeDb(); } catch {}
   try { fs.unlinkSync(tmpDbPath); } catch {}
+  delete process.env.NEXORA_AGENT_SHARED_SECRET;
 });
 
 describe('policy', () => {
@@ -127,7 +135,79 @@ describe('forbidden and idempotency', () => {
     });
     expect(second.json.replayed).toBe(true);
     expect(second.json.result.task.id).toBe(first.json.result.task.id);
-    expect(controlIdempotency.getByKey(key)).toBeTruthy();
+    expect(controlIdempotency.getByKey(key, 'legacy')).toBeTruthy();
+  });
+
+  it('the same key from two tenants does not replay across tenants', async () => {
+    process.env.NEXORA_AGENT_SHARED_SECRET = TENANT_SECRET;
+    const key = `shared-${Date.now()}`;
+    const body = { name: 'Scoped Task', goal: 'noop' };
+
+    const a = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': key,
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-a' }, TENANT_SECRET),
+      },
+      body,
+    });
+    expect(a.status).toBe(200);
+    expect(a.json.replayed).toBeUndefined();
+
+    // tenant-b reuses the key. It must run its own call, not receive tenant-a's
+    // stored result.
+    const b = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': key,
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-b' }, TENANT_SECRET),
+      },
+      body,
+    });
+    expect(b.status).toBe(200);
+    expect(b.json.replayed).toBeUndefined();
+    expect(b.json.result.task.id).not.toBe(a.json.result.task.id);
+
+    // Each tenant still replays its own row.
+    const aReplay = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': key,
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-a' }, TENANT_SECRET),
+      },
+      body,
+    });
+    expect(aReplay.json.replayed).toBe(true);
+    expect(aReplay.json.result.task.id).toBe(a.json.result.task.id);
+  });
+
+  it('rejects unsigned tenant headers when multi-tenant authentication is enabled', async () => {
+    process.env.NEXORA_AGENT_SHARED_SECRET = TENANT_SECRET;
+    const res = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': `unsigned-${Date.now()}`,
+        'X-Tenant-Id': 'tenant-attacker',
+      },
+      body: { name: 'Unsigned tenant', goal: 'must reject' },
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it('records the tenant on the audit trail', async () => {
+    process.env.NEXORA_AGENT_SHARED_SECRET = TENANT_SECRET;
+    const res = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': `audit-${Date.now()}`,
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-audit' }, TENANT_SECRET),
+      },
+      body: { name: 'Audited', goal: 'noop' },
+    });
+    expect(res.status).toBe(200);
+
+    const row = operatorAuditLog.listRecent({ limit: 1 })[0];
+    expect(JSON.parse(row.details).tenantId).toBe('tenant-audit');
   });
 });
 
