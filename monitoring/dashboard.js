@@ -39,6 +39,13 @@ let server = null;
 export function dashboardTenantMiddleware(_req, res, next) {
   if (!process.env.NEXORA_AGENT_SHARED_SECRET) return next();
 
+  if (!config.dashboard.user || !config.dashboard.pass) {
+    return res.status(503).json({
+      ok: false,
+      error: 'DASHBOARD_USER and DASHBOARD_PASS are required when tenant authentication is enabled',
+    });
+  }
+
   const tenantId = String(process.env.DASHBOARD_TENANT_ID || '').trim();
   if (!isValidTenantId(tenantId)) {
     return res.status(503).json({
