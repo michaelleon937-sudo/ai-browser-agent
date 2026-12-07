@@ -28,12 +28,26 @@ import { config } from '../config/index.js';
 import { createControlRouter } from '../control/index.js';
 import { mountMcp } from '../mcp/server.js';
 import { mountPaymentWebhooks } from '../integrations/payments/webhooks.js';
+import { withTenant, isValidTenantId } from '../browser/tenant-context.js';
 import { isValidSampleId, resolveSampleDir } from '../integrations/website-gen.js';
 import { ingestWebsiteLead } from '../integrations/website-leads.js';
 
 
 let server = null;
 
+
+export function dashboardTenantMiddleware(_req, res, next) {
+  if (!process.env.NEXORA_AGENT_SHARED_SECRET) return next();
+
+  const tenantId = String(process.env.DASHBOARD_TENANT_ID || '').trim();
+  if (!isValidTenantId(tenantId)) {
+    return res.status(503).json({
+      ok: false,
+      error: 'DASHBOARD_TENANT_ID must be a valid tenant ID when tenant authentication is enabled',
+    });
+  }
+  return withTenant(tenantId, next);
+}
 
 export async function startDashboard() {
   if (server) return server;
@@ -56,6 +70,10 @@ export async function startDashboard() {
     }));
   }
 
+  // The dashboard is a single-tenant surface. In multi-tenant mode, bind all
+  // dashboard APIs to an operator-configured tenant after Basic Auth; never
+  // infer tenant ownership from an unsigned request header or query parameter.
+  app.use('/api', dashboardTenantMiddleware);
 
   app.get('/healthz', (req, res) => res.json({ ok: true, uptime: process.uptime() }));
 
