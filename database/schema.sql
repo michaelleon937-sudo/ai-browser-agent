@@ -1,3 +1,11 @@
+-- Global tenant registry lives in the legacy database partition and
+-- contains identifiers only; all business and runtime data stays in tenant DBs.
+CREATE TABLE IF NOT EXISTS tenant_registry (
+  tenant_id   TEXT PRIMARY KEY,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+
 -- database/schema.sql
 -- Applied idempotently on every boot via migrate() in database/index.js.
 

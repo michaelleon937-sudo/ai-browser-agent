@@ -1,6 +1,6 @@
 // database/index.js
-// Data access layer on top of better-sqlite3. Single file DB (config.database.path),
-// WAL mode for concurrent dashboard reads while the agent writes.
+// Data access layer on top of better-sqlite3. Each verified tenant receives an
+// isolated SQLite file; the existing configured database remains the legacy partition.
 // Exposes small, purpose-built repositories rather than a generic ORM so the
 // rest of the codebase stays easy to audit.
 
@@ -11,51 +11,95 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nanoid } from 'nanoid';
 import { config } from '../config/index.js';
-import { currentTenantId } from '../browser/tenant-context.js';
+import { currentTenantId, isValidTenantId } from '../browser/tenant-context.js';
 
 // Idempotency rows written before tenant scoping existed carry this tenant, so
 // a replay of an old key still finds its original row instead of re-executing.
 export const LEGACY_TENANT = 'legacy';
 
 
-let db = null;
+const dbByTenant = new Map();
 
 function currentTaskTenantId() {
   return currentTenantId() || LEGACY_TENANT;
 }
 
-
-export function getDb() {
-  if (db) return db;
-  fs.mkdirSync(path.dirname(config.database.path), { recursive: true });
-  db = new Database(config.database.path);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  return db;
+function databasePathForTenant(tenantId) {
+  if (config.database.path === ':memory:' || tenantId === LEGACY_TENANT) {
+    return config.database.path;
+  }
+  return path.join(path.dirname(config.database.path), 'tenants', tenantId, path.basename(config.database.path));
 }
 
-
-export function closeDb() {
-  if (db) { db.close(); db = null; }
-}
-
-
-export function migrate() {
-  // Rebuild the idempotency table before schema.sql runs, because schema.sql
-  // creates an index on tenant_id. On a legacy database that column does not
-  // exist yet, so creating the index first would fail.
-  migrateTaskTenantScope();
-  migrateIdempotencyTenantScope();
+function initializeDatabase(db, tenantId) {
+  // Rebuild legacy tables before schema.sql creates indexes that depend on
+  // tenant_id. Existing shared data remains in the legacy database file.
+  migrateTaskTenantScope(db);
+  migrateIdempotencyTenantScope(db);
 
   const schemaPath = fileURLToPath(new URL('./schema.sql', import.meta.url));
-  const sql = fs.readFileSync(schemaPath, 'utf8');
-  getDb().exec(sql);
+  db.exec(fs.readFileSync(schemaPath, 'utf8'));
 
   const now = new Date().toISOString();
-  getDb().prepare(`
-    INSERT OR IGNORE INTO tasks (id, name, goal, status, created_at, updated_at)
-    VALUES ('ad-hoc', 'Ad-hoc run', '(ad-hoc — goal supplied at run time)', 'idle', ?, ?)
-  `).run(now, now);
+  db.prepare(`
+    INSERT OR IGNORE INTO tasks (id, tenant_id, name, goal, status, created_at, updated_at)
+    VALUES ('ad-hoc', ?, 'Ad-hoc run', '(ad-hoc — goal supplied at run time)', 'idle', ?, ?)
+  `).run(tenantId, now, now);
+}
+
+function registerTenantDatabase(tenantId) {
+  const registryDb = tenantId === LEGACY_TENANT
+    ? dbByTenant.get(LEGACY_TENANT)
+    : getDbForTenant(LEGACY_TENANT);
+  const now = new Date().toISOString();
+  registryDb.prepare(`
+    INSERT OR IGNORE INTO tenant_registry (tenant_id, created_at, updated_at)
+    VALUES (?, ?, ?)
+  `).run(tenantId, now, now);
+}
+
+function getDbForTenant(tenantId) {
+  if (!isValidTenantId(tenantId)) {
+    throw new Error('Invalid tenant identifier for database partition');
+  }
+  if (dbByTenant.has(tenantId)) return dbByTenant.get(tenantId);
+
+  const databasePath = databasePathForTenant(tenantId);
+  if (databasePath !== ':memory:') {
+    fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+  }
+  const connection = new Database(databasePath);
+  dbByTenant.set(tenantId, connection);
+  try {
+    connection.pragma('journal_mode = WAL');
+    connection.pragma('foreign_keys = ON');
+    initializeDatabase(connection, tenantId);
+    registerTenantDatabase(tenantId);
+    return connection;
+  } catch (error) {
+    dbByTenant.delete(tenantId);
+    try { connection.close(); } catch {}
+    throw error;
+  }
+}
+
+export function getDb() {
+  return getDbForTenant(currentTaskTenantId());
+}
+
+export function closeDb() {
+  for (const connection of dbByTenant.values()) {
+    try { connection.close(); } catch {}
+  }
+  dbByTenant.clear();
+}
+
+export function migrate() {
+  const tenantId = currentTaskTenantId();
+  const db = getDbForTenant(tenantId);
+  initializeDatabase(db, tenantId);
+  registerTenantDatabase(tenantId);
+  return db;
 }
 
 /**
@@ -63,8 +107,7 @@ export function migrate() {
  * rows. Existing tasks remain in the legacy namespace; newly-created tasks are
  * attributed to the verified AsyncLocalStorage tenant.
  */
-function migrateTaskTenantScope() {
-  const db = getDb();
+function migrateTaskTenantScope(db = getDb()) {
   const exists = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'").get();
   if (!exists) return;
   const columns = db.prepare('PRAGMA table_info(tasks)').all();
@@ -87,8 +130,7 @@ function migrateTaskTenantScope() {
  * Existing rows are preserved and attributed to a legacy tenant, so a replay
  * of a key issued before this change still finds its original row.
  */
-function migrateIdempotencyTenantScope() {
-  const db = getDb();
+function migrateIdempotencyTenantScope(db = getDb()) {
   const exists = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='control_idempotency'")
     .get();
@@ -146,7 +188,8 @@ export const tasks = {
       .all(currentTaskTenantId(), limit);
   },
   listTenantIds() {
-    return getDb().prepare('SELECT DISTINCT tenant_id FROM tasks ORDER BY tenant_id')
+    return getDbForTenant(LEGACY_TENANT)
+      .prepare('SELECT tenant_id FROM tenant_registry ORDER BY tenant_id')
       .all().map((row) => row.tenant_id);
   },
   update(id, { name, goal, cronExpression, timezone, nextRunAt, metadata } = {}) {
