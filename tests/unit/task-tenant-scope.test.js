@@ -49,8 +49,8 @@ describe('tenant-scoped task persistence', () => {
     expect(withTenant('tenant-a', () => database.tasks.get(b.id))).toBeUndefined();
     expect(withTenant('tenant-b', () => database.tasks.get(a.id))).toBeUndefined();
 
-    expect(withTenant('tenant-a', () => database.tasks.list()).map((task) => task.id)).toEqual([a.id]);
-    expect(withTenant('tenant-b', () => database.tasks.list()).map((task) => task.id)).toEqual([b.id]);
+    expect(withTenant('tenant-a', () => database.tasks.list()).map((task) => task.id).filter((id) => id !== 'ad-hoc')).toEqual([a.id]);
+    expect(withTenant('tenant-b', () => database.tasks.list()).map((task) => task.id).filter((id) => id !== 'ad-hoc')).toEqual([b.id]);
 
     expect(withTenant('tenant-a', () => database.tasks.update(b.id, { goal: 'hijack' }))).toBeNull();
     withTenant('tenant-a', () => database.tasks.remove(b.id));

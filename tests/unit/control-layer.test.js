@@ -14,6 +14,7 @@ let tmpDbPath;
 let app;
 let token;
 let signTenantToken;
+let withTenant;
 const TENANT_SECRET = 'control-layer-tenant-secret-for-unit-tests-32-bytes';
 
 async function request(method, url, { headers = {}, body } = {}) {
@@ -49,6 +50,7 @@ beforeAll(async () => {
   migrate();
   ({ createControlRouter } = await import('../../control/index.js'));
   ({ signTenantToken } = await import('../../control/tenant-auth.js'));
+  ({ withTenant } = await import('../../browser/tenant-context.js'));
   app = express();
   app.use(express.json());
   app.use('/api/control/v1', createControlRouter());
@@ -206,7 +208,7 @@ describe('forbidden and idempotency', () => {
     });
     expect(res.status).toBe(200);
 
-    const row = operatorAuditLog.listRecent({ limit: 1 })[0];
+    const row = withTenant('tenant-audit', () => operatorAuditLog.listRecent({ limit: 1 })[0]);
     expect(JSON.parse(row.details).tenantId).toBe('tenant-audit');
   });
 });
