@@ -83,7 +83,7 @@ function createMcpServerInstance() {
         const outcome = await invokeControlTool({
           toolName: def.controlName,
           args: toolArgs,
-          operatorId: tenantId === LEGACY_TENANT ? 'mcp-operator' : `mcp:${identity.operatorId || tenantId}`,
+          operatorId: `mcp:${tenantId === LEGACY_TENANT ? LEGACY_TENANT : (identity.operatorId || tenantId)}`,
           tenantId,
           idempotencyKey: idempotencyKey ? String(idempotencyKey) : null,
           source: 'mcp',
