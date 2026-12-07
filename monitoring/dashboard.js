@@ -74,6 +74,7 @@ export async function startDashboard() {
   // dashboard APIs to an operator-configured tenant after Basic Auth; never
   // infer tenant ownership from an unsigned request header or query parameter.
   app.use('/api', dashboardTenantMiddleware);
+  app.use('/website-samples', dashboardTenantMiddleware);
 
   app.get('/healthz', (req, res) => res.json({ ok: true, uptime: process.uptime() }));
 
