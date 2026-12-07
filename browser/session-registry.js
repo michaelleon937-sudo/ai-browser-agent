@@ -24,6 +24,9 @@ let sweeper = null;
 let activeSlots = 0;
 
 function profileDirFor(tenantId) {
+  // The legacy partition keeps the pre-isolation profile path so existing
+  // cookies and authenticated sessions are not silently abandoned.
+  if (tenantId === 'legacy') return config.browser.userDataDir;
   return path.join(config.browser.userDataDir, 'tenants', tenantId);
 }
 
