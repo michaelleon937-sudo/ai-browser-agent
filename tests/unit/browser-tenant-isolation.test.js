@@ -111,9 +111,11 @@ describe('real browser storage isolation', () => {
   it('gives each tenant a distinct profile directory', () => {
     const a = registry.__testing.profileDirFor('tenant-a');
     const b = registry.__testing.profileDirFor('tenant-b');
+    const legacy = registry.__testing.profileDirFor('legacy');
     expect(a).not.toBe(b);
     expect(a.endsWith(path.join('tenants', 'tenant-a'))).toBe(true);
     expect(b.endsWith(path.join('tenants', 'tenant-b'))).toBe(true);
+    expect(legacy).toBe(path.join(tmpRoot, 'profiles'));
   });
 
   it('keeps one session per tenant', () => {
