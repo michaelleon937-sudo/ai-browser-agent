@@ -204,10 +204,44 @@ describe('Remote MCP Gateway', () => {
     expect(invokeControlTool).toHaveBeenCalledWith({
       toolName: 'agent.create_task',
       args: { name: 'MCP task', goal: 'test' },
-      operatorId: 'mcp-operator',
+      // Operator is now derived from the tenant instead of the single
+      // hardcoded 'mcp-operator', so idempotency and audit records can be
+      // attributed per tenant. No tenant header means the legacy tenant.
+      operatorId: 'mcp:legacy',
+      tenantId: 'legacy',
       idempotencyKey: 'mcp-idem-1',
       source: 'mcp',
     });
+  });
+
+  it('propagates the tenant from the request header, not from tool args', async () => {
+    invokeControlTool.mockClear();
+    createMcpServerInstance();
+    const createTask = registeredTools.find((tool) => tool.name === 'agent_create_task');
+
+    await createTask.handler(
+      { name: 'MCP task', goal: 'test', tenantId: 'attacker-tenant' },
+      { requestInfo: { headers: { 'x-tenant-id': 'tenant-a', 'idempotency-key': 'k1' } } },
+    );
+
+    const call = invokeControlTool.mock.calls[0][0];
+    expect(call.tenantId).toBe('tenant-a');
+    expect(call.operatorId).toBe('mcp:tenant-a');
+    // A tenant supplied inside tool args must never win.
+    expect(call.args.tenantId).toBe('attacker-tenant');
+  });
+
+  it('rejects an invalid tenant header rather than trusting it', async () => {
+    invokeControlTool.mockClear();
+    createMcpServerInstance();
+    const createTask = registeredTools.find((tool) => tool.name === 'agent_create_task');
+
+    await createTask.handler(
+      { name: 'MCP task', goal: 'test' },
+      { requestInfo: { headers: { 'x-tenant-id': '../../etc', 'idempotency-key': 'k2' } } },
+    );
+
+    expect(invokeControlTool.mock.calls[0][0].tenantId).toBe('legacy');
   });
 
   it('uses CONTROL_TOKEN bearer authentication for /mcp while leaving /mcp/health unauthenticated', async () => {

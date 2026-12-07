@@ -96,6 +96,15 @@ export const config = {
     launchTimeoutMs: num(process.env.BROWSER_LAUNCH_TIMEOUT_MS, 30_000),
     navigationTimeoutMs: num(process.env.BROWSER_NAVIGATION_TIMEOUT_MS, 30_000),
     actionTimeoutMs: num(process.env.BROWSER_ACTION_TIMEOUT_MS, 15_000),
+    // When true, each tenant gets its own browser profile directory and
+    // context, so cookies, localStorage and sessions never cross tenants.
+    // Set BROWSER_TENANT_ISOLATION=0 only for single-tenant installs.
+    tenantIsolation: bool(process.env.BROWSER_TENANT_ISOLATION, true),
+    // Upper bound on simultaneously open tenant contexts. Extra tenants queue
+    // rather than each launching an unbounded Chromium process.
+    maxTenantContexts: num(process.env.BROWSER_MAX_TENANT_CONTEXTS, 4),
+    // Idle tenant contexts are closed after this long to release memory.
+    contextIdleTimeoutMs: num(process.env.BROWSER_CONTEXT_IDLE_TIMEOUT_MS, 5 * 60_000),
   },
 
   database: {
