@@ -1,0 +1,21 @@
+name = "ai-browser-agent-preview"
+main = "cloudflare/worker.js"
+compatibility_date = "2026-11-02"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+preview_urls = true
+
+[vars]
+BUILD_SHA = "preview"
+SENTRY_ENVIRONMENT = "preview"
+CLOUDMAILIN_OUTBOUND_TEST_MODE = "true"
+EMAIL_AUTOREPLY_ENABLED = "false"
+EMAIL_NOTIFICATIONS_ENABLED = "false"
+
+[[durable_objects.bindings]]
+name = "REPLAY_GUARD"
+class_name = "ReplayGuard"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ReplayGuard"]
