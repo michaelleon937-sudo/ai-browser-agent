@@ -50,13 +50,20 @@ describe('trusted dynamic specialist factory', () => {
     const registry = createAgentRegistry([
       { id: 'source_a', capabilities: ['research'], allowedTools: ['search.web', 'ambiguous.tool'], handlers: { 'search.web': first, 'ambiguous.tool': first } },
       { id: 'source_b', capabilities: ['research'], allowedTools: ['ambiguous.tool'], handlers: { 'ambiguous.tool': second } },
+      { id: 'source_denied', capabilities: ['payments'], allowedTools: ['restricted.tool'], deniedTools: ['restricted.tool'], handlers: { 'restricted.tool': first } },
     ]);
     const factory = createSpecialistFactory({ registry });
     expect(() => factory.spawn({ capability: 'research', tools: ['shell.exec'] })).toThrow(/not in the trusted catalog/);
     expect(() => factory.spawn({ capability: 'qa', tools: ['quality.verify'] })).toThrow(/Protected tool/);
     expect(() => factory.spawn({ capability: 'research', tools: ['ambiguous.tool'] })).toThrow(/ambiguous/);
-    expect(() => factory.spawn({ capability: 'research', tools: Array(9).fill('search.web') })).not.toThrow();
-    expect(() => factory.spawn({ capability: 'research', tools: ['search.web', 'search.web', 'search.web', 'search.web', 'search.web', 'search.web', 'search.web', 'search.web', 'search.web'] })).not.toThrow();
+    expect(() => factory.spawn({ capability: 'payments', tools: ['restricted.tool'] })).toThrow(/denied by the trusted registry/);
+    const wideCatalog = Array.from({ length: 9 }, (_, index) => ({
+      tool: 'safe.tool_' + index,
+      handler: async () => ({ ok: true }),
+    }));
+    const wideFactory = createSpecialistFactory({ registry: createAgentRegistry([]), toolCatalog: wideCatalog });
+    expect(() => wideFactory.spawn({ capability: 'research', tools: wideCatalog.map((entry) => entry.tool) }))
+      .toThrow(/between 1 and 8 trusted tools/);
   });
 
   it('does not allow the factory to retire built-in specialists', () => {

@@ -37,8 +37,8 @@ export function createSpecialistFactory({
     const existing = catalog.get(entry.tool);
     if (!existing) catalog.set(entry.tool, { ...entry });
     else {
-      existing.ambiguous = existing.ambiguous || entry.ambiguous ||
-        (existing.handler && entry.handler && existing.handler !== entry.handler);
+      existing.ambiguous = existing.ambiguous || entry.ambiguous || existing.handler !== entry.handler;
+      existing.denied = existing.denied || entry.denied === true;
       existing.requiresApproval = existing.requiresApproval || entry.requiresApproval === true;
       if (existing.handler !== entry.handler) existing.handler = null;
     }
@@ -69,6 +69,7 @@ export function createSpecialistFactory({
       if (protectedSet.has(tool)) throw new Error('Protected tool cannot be dynamically assigned: ' + tool);
       const entry = catalog.get(tool);
       if (!entry) throw new Error('Tool is not in the trusted catalog: ' + tool);
+      if (entry.denied === true) throw new Error('Tool is denied by the trusted registry: ' + tool);
       if (entry.ambiguous || typeof entry.handler !== 'function') {
         throw new Error('Trusted handler is ambiguous or unavailable for tool: ' + tool);
       }

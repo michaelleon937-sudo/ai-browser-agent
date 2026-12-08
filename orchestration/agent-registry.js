@@ -117,17 +117,34 @@ export function createAgentRegistry(initialAgents = []) {
   function getToolCatalog() {
     const catalog = new Map();
     for (const agent of agents.values()) {
-      for (const tool of agent.allowedTools) {
-        if (agent.deniedTools.includes(tool)) continue;
-        const handler = agent.handlers[tool];
-        if (typeof handler !== 'function') continue;
+      for (const tool of agent.deniedTools) {
         const entry = catalog.get(tool) || {
           tool,
           handlers: new Set(),
           requiresApproval: false,
           sourceAgentIds: new Set(),
           sourceCapabilities: new Set(),
+          denied: false,
         };
+        entry.denied = true;
+        catalog.set(tool, entry);
+      }
+      for (const tool of agent.allowedTools) {
+        const entry = catalog.get(tool) || {
+          tool,
+          handlers: new Set(),
+          requiresApproval: false,
+          sourceAgentIds: new Set(),
+          sourceCapabilities: new Set(),
+          denied: false,
+        };
+        if (agent.deniedTools.includes(tool)) {
+          entry.denied = true;
+          catalog.set(tool, entry);
+          continue;
+        }
+        const handler = agent.handlers[tool];
+        if (typeof handler !== 'function') continue;
         entry.handlers.add(handler);
         entry.requiresApproval = entry.requiresApproval || agent.requiresApprovalFor.includes(tool);
         entry.sourceAgentIds.add(agent.id);
@@ -140,6 +157,7 @@ export function createAgentRegistry(initialAgents = []) {
         tool: entry.tool,
         handler: entry.handlers.size === 1 ? [...entry.handlers][0] : null,
         ambiguous: entry.handlers.size > 1,
+        denied: entry.denied === true,
         requiresApproval: entry.requiresApproval,
         sourceAgentIds: [...entry.sourceAgentIds].sort(),
         sourceCapabilities: [...entry.sourceCapabilities].sort(),

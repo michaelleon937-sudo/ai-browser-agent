@@ -84,7 +84,8 @@ it('exposes a trusted in-process catalog without exposing denied handlers', () =
     },
   ]);
   const catalog = registry.getToolCatalog();
-  expect(catalog.map((entry) => entry.tool)).toEqual(['search.web']);
-  expect(catalog[0].handler).toBe(allowedHandler);
-  expect(catalog[0].ambiguous).toBe(false);
+  expect(catalog.map((entry) => entry.tool)).toEqual(['payments.charge', 'search.web']);
+  expect(catalog.find((entry) => entry.tool === 'search.web').handler).toBe(allowedHandler);
+  expect(catalog.find((entry) => entry.tool === 'search.web').ambiguous).toBe(false);
+  expect(catalog.find((entry) => entry.tool === 'payments.charge').denied).toBe(true);
 });
