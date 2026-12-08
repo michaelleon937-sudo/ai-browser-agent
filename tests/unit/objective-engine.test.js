@@ -159,3 +159,33 @@ describe('model-driven objective planning', () => {
     expect(recordedEpisodes[0].qualityStatus).toBe('PASSED');
   });
 });
+
+describe('GitHub CI dependency handoff', () => {
+  it('passes a reused workflow run id and exact head SHA into independent CI verification', async () => {
+    const { runObjective } = await import('../../orchestration/objective-engine.js');
+    const { createAgentRegistry } = await import('../../orchestration/agent-registry.js');
+    const calls = [];
+    const registry = createAgentRegistry([{
+      id: 'specialist_software_engineering',
+      capabilities: ['software_engineering'],
+      allowedTools: ['github.create_repair_branch', 'github.run_tests', 'github.get_test_results'],
+      requiresApprovalFor: ['github.create_repair_branch', 'github.run_tests'],
+      handlers: {
+        'github.create_repair_branch': async (args) => ({ ok: true, branch: args.branch, baseBranch: 'main', headSha: 'base-sha' }),
+        'github.run_tests': async (args) => ({ ok: true, dispatched: false, reused: true, workflow: 'verify.yml', ref: args.ref, headSha: 'head-sha', runId: 77, dispatchedAt: '2026-12-07T00:00:00.000Z' }),
+        'github.get_test_results': async (args) => {
+          calls.push(args);
+          return { ok: true, run: { id: args.runId, status: 'completed', conclusion: 'success', headBranch: args.ref, headSha: args.headSha }, jobs: [] };
+        },
+      },
+    }]);
+    const plan = buildObjectivePlanFromProposal({ objective: 'Repair the repository and verify it', proposedSteps: [
+      { id: 'branch', tool: 'github.create_repair_branch', args: { branch: 'repair/fix-one' }, dependsOn: [] },
+      { id: 'ci', tool: 'github.run_tests', args: {}, dependsOn: ['branch'] },
+      { id: 'results', tool: 'github.get_test_results', args: {}, dependsOn: ['ci'] },
+    ] });
+    const result = await runObjective({ plan, approvedStepIds: ['branch', 'ci'] }, { registry });
+    expect(result.status).toBe('COMPLETED');
+    expect(calls[0]).toMatchObject({ ref: 'repair/fix-one', after: '2026-12-07T00:00:00.000Z', headSha: 'head-sha', runId: 77, waitForCompletionMs: 180000, requireSuccess: true });
+  });
+});
