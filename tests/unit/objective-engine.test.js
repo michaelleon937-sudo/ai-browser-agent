@@ -2,7 +2,7 @@ import { describe,it,expect } from 'vitest';
 import { classifyObjective,planObjective,validateObjectivePlan } from '../../orchestration/objective-engine.js';
 describe('objective-driven orchestration',()=>{
  it('classifies objectives',()=>{expect(classifyObjective('qualify this prospect and present the best offer')).toBe('CLIENT_REVENUE');expect(classifyObjective('increase revenue and close more sales')).toBe('REVENUE_GROWTH');});
- it('composes existing intelligence in dependency order',()=>{const p=planObjective({objective:'qualify this prospect and present the best offer',prospectId:'p1'});expect(p.steps.map(s=>s.tool)).toEqual(['client.intelligence','client.whatsapp_presentation','revenue.intelligence']);expect(p.steps[1].dependsOn).toContain(p.steps[0].id);expect(validateObjectivePlan(p).ok).toBe(true);});
+ it('composes existing intelligence in dependency order',()=>{const p=planObjective({objective:'qualify this prospect and present the best offer',prospectId:'p1'});expect(p.steps.map(s=>s.tool)).toEqual(['client.intelligence','client.whatsapp_presentation','revenue.intelligence','quality.verify']);expect(p.steps[1].dependsOn).toContain(p.steps[0].id);expect(p.steps[3].dependsOn).toEqual(p.steps.slice(0,3).map(s=>s.id));expect(validateObjectivePlan(p).ok).toBe(true);});
  it('rejects unsupported tools',()=>{const p=planObjective({objective:'analyze the business'});expect(validateObjectivePlan({...p,steps:[{...p.steps[0],tool:'invented.tool'}]}).ok).toBe(false);});
 });
 describe('specialist objective execution',()=>{
@@ -16,6 +16,7 @@ describe('specialist objective execution',()=>{
   expect(result.results[0].result.previewPath).toBeTruthy();
   expect(result.results[0].result.status).toBe('SPECULATIVE_SAMPLE');
   expect(result.externalSideEffect).toBe(false);
+  expect(result.qualityGate.status).toBe('PASSED');
  });
  it('creates and validates a creative brief without rendering or publishing',async()=>{
   const { runObjective } = await import('../../orchestration/objective-engine.js');
@@ -26,6 +27,7 @@ describe('specialist objective execution',()=>{
   expect(result.results[0].result.validation.passed).toBe(true);
   expect(result.results[0].result.rendered).toBe(false);
   expect(result.results[0].result.published).toBe(false);
+  expect(result.qualityGate.status).toBe('PASSED');
  });
  it('reports failures and blocked dependencies as failures, not as human approval',async()=>{
   const { runObjective } = await import('../../orchestration/objective-engine.js');
@@ -69,5 +71,32 @@ it('pauses at a specialist approval gate and resumes only after explicit approva
  const resumeFrom={plan:paused.plan,tasks:paused.results.map((item)=>({id:item.stepId,status:item.status,attempts:item.attempts,result:item.result,error:item.error,agentId:item.agentId}))};
  const resumed=await runObjective({resumeFrom,approvedStepIds:[plan.steps[0].id]},{registry});
  expect(resumed.status).toBe('COMPLETED');
- expect(resumed.completedSteps).toBe(3);
+ expect(resumed.completedSteps).toBe(4);
+ expect(resumed.qualityGate.status).toBe('PASSED');
+});
+
+
+describe('independent objective QA', () => {
+  it('rejects missing, empty, and failed dependency artifacts', async () => {
+    const { verifyObjectiveDependencies } = await import('../../orchestration/objective-engine.js');
+    const result = verifyObjectiveDependencies({
+      expectedSteps: [{ id: 'a', tool: 'creative.create' }, { id: 'b', tool: 'website.generate' }],
+      dependencies: { a: { ok: false }, b: {} },
+    });
+    expect(result.passed).toBe(false);
+    expect(result.issues).toHaveLength(2);
+  });
+
+  it('requires website preview and a validated non-published creative artifact', async () => {
+    const { verifyObjectiveDependencies } = await import('../../orchestration/objective-engine.js');
+    const result = verifyObjectiveDependencies({
+      expectedSteps: [{ id: 'w', tool: 'website.generate' }, { id: 'c', tool: 'creative.create' }],
+      dependencies: {
+        w: { status: 'SPECULATIVE_SAMPLE', previewPath: 'samples/site/index.html' },
+        c: { project: { id: 'p' }, validation: { passed: true }, rendered: false, published: false },
+      },
+    });
+    expect(result.passed).toBe(true);
+    expect(result.verifiedStepCount).toBe(2);
+  });
 });

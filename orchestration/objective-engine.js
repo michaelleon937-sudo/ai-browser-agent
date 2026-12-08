@@ -50,6 +50,13 @@ const defs = {
       return { ok: validation.passed !== false, project, validation, rendered: false, published: false };
     },
   },
+  'quality.verify': {
+    capability: 'qa',
+    run: (args, context) => verifyObjectiveDependencies({
+      expectedSteps: args.expectedSteps || [],
+      dependencies: context.dependencies || {},
+    }),
+  },
 };
 
 function createDefaultAgentRegistry() {
@@ -95,6 +102,57 @@ function makeStep(tool, args, dependsOn = [], reason = []) {
   };
 }
 
+export function verifyObjectiveDependencies({ expectedSteps = [], dependencies = {} } = {}) {
+  const issues = [];
+  const evidence = [];
+  for (const expected of expectedSteps) {
+    const id = String(expected?.id || '');
+    const tool = String(expected?.tool || 'unknown');
+    const result = dependencies?.[id];
+    const problems = [];
+    if (!id || result === undefined || result === null) {
+      problems.push('missing dependency result');
+    } else if (typeof result !== 'object' || Array.isArray(result) || Object.keys(result).length === 0) {
+      problems.push('result is not a non-empty structured artifact');
+    } else {
+      if (result.ok === false) problems.push(result.error || 'executor reported ok=false');
+      if (result.validation?.passed === false) problems.push('artifact validation failed');
+      if (tool === 'website.generate') {
+        if (!result.previewPath || result.status !== 'SPECULATIVE_SAMPLE') problems.push('website sample lacks a valid local preview artifact');
+      }
+      if (tool === 'creative.create') {
+        if (!result.project || result.validation?.passed !== true) problems.push('creative project did not pass validation');
+        if (result.rendered !== false || result.published !== false) problems.push('creative QA detected an unauthorized render or publish side effect');
+      }
+    }
+    evidence.push({ stepId: id, tool, passed: problems.length === 0, problems });
+    if (problems.length) issues.push({ stepId: id, tool, problems });
+  }
+  return {
+    ok: issues.length === 0 && expectedSteps.length > 0,
+    passed: issues.length === 0 && expectedSteps.length > 0,
+    verifiedStepCount: evidence.filter((item) => item.passed).length,
+    expectedStepCount: expectedSteps.length,
+    evidence,
+    issues: expectedSteps.length ? issues : [{ stepId: null, tool: 'quality.verify', problems: ['QA cannot pass an empty objective'] }],
+  };
+}
+
+function withQualityGate(plan) {
+  const workSteps = (plan.steps || []).filter((step) => step.tool !== 'quality.verify');
+  const existing = (plan.steps || []).find((step) => step.tool === 'quality.verify');
+  const gate = {
+    id: existing?.id || `step_${nanoid(8)}`,
+    tool: 'quality.verify',
+    args: { expectedSteps: workSteps.map(({ id, tool }) => ({ id, tool })) },
+    dependsOn: workSteps.map(({ id }) => id),
+    capability: 'qa',
+    agentId: defaultRegistry.resolve({ capability: 'qa', tool: 'quality.verify' }),
+    reason: ['Independent final verification of every objective artifact before completion.'],
+  };
+  return { ...plan, steps: [...workSteps, gate] };
+}
+
 export function planObjective({ objective, prospectId, businessName, maxSteps = 8 } = {}) {
   const goal = clean(objective);
   if (!goal) throw new Error('objective is required');
@@ -138,7 +196,9 @@ export function planObjective({ objective, prospectId, businessName, maxSteps = 
     steps.push(makeStep('revenue.intelligence', { days: 30 }, [steps[steps.length - 1].id], 'Align priorities with commercial evidence.'));
   }
 
-  const limited = steps.slice(0, Math.max(1, Math.min(Number(maxSteps) || 8, 12)));
+  const stepLimit = Math.max(2, Math.min(Number(maxSteps) || 8, 12));
+  const workSteps = steps.slice(0, stepLimit - 1);
+  const limited = withQualityGate({ steps: workSteps }).steps;
   return {
     ok: true,
     planner: 'OBJECTIVE_DRIVEN_ORCHESTRATOR',
@@ -209,6 +269,7 @@ export async function runObjective(input = {}, options = {}) {
       maxSteps: input.maxSteps,
     });
   }
+  plan = withQualityGate(plan);
   const validation = validateObjectivePlan(plan);
   if (!validation.ok) throw new Error(validation.reason);
 
@@ -286,6 +347,15 @@ export async function runObjective(input = {}, options = {}) {
     requiresHumanApproval: task.result?.requiresHumanApproval === true,
   }));
   const requiresHumanApproval = graph.counts.awaiting_approval > 0 || results.some((result) => result.requiresHumanApproval);
+  const qualityTask = results.find((result) => result.tool === 'quality.verify');
+  const qualityGate = {
+    status: requiresHumanApproval ? 'PENDING'
+      : qualityTask?.status === 'success' && qualityTask.result?.passed === true ? 'PASSED'
+        : qualityTask?.status === 'blocked' ? 'BLOCKED' : 'FAILED',
+    verifiedStepCount: qualityTask?.result?.verifiedStepCount || 0,
+    expectedStepCount: qualityTask?.result?.expectedStepCount || plan.steps.filter((step) => step.tool !== 'quality.verify').length,
+    issues: qualityTask?.result?.issues || [],
+  };
   const status = requiresHumanApproval ? 'AWAITING_APPROVAL'
     : graph.counts.failed ? 'FAILED'
       : graph.counts.cancelled ? 'CANCELLED'
@@ -300,6 +370,7 @@ export async function runObjective(input = {}, options = {}) {
     plan: effectivePlan,
     validation,
     status,
+    qualityGate,
     results,
     completedSteps: graph.counts.success,
     blockedSteps: graph.counts.blocked,
