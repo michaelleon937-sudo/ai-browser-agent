@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { evaluatePolicy, isAllowedTool, isMutatingTool, requiresApproval } from '../../control/policy.js';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'github-repair-tools-'));
 process.env.DATA_DIR = tmpRoot;
@@ -25,6 +26,16 @@ beforeEach(() => vi.stubGlobal('fetch', vi.fn()));
 afterEach(() => vi.unstubAllGlobals());
 
 describe('safe GitHub repair workflow', () => {
+  it('registers every repository mutation behind explicit approval', () => {
+    for (const name of ['github.create_repair_branch', 'github.run_tests', 'github.modify_file', 'github.create_pull_request']) {
+      expect(isAllowedTool(name)).toBe(true);
+      expect(isMutatingTool(name)).toBe(true);
+      expect(requiresApproval(name)).toBe(true);
+      expect(evaluatePolicy({ toolName: name, args: {} }).allow).toBe(false);
+    }
+    expect(isAllowedTool('github.get_test_results')).toBe(true);
+    expect(isMutatingTool('github.get_test_results')).toBe(false);
+  });
   it('requires approval before creating a repair branch', async () => {
     await expect(createRepairBranch({ branch: 'repair/fix-one' })).rejects.toMatchObject({ status: 403 });
     expect(fetch).not.toHaveBeenCalled();
