@@ -16,6 +16,7 @@ import { generateProposal } from '../integrations/proposal-generation.js';
 import { webSearch } from '../integrations/web-search.js';
 import { buildOutreachDraft } from '../integrations/outreach-prep.js';
 import { hasCompletionEvidence } from './completion-evidence.js';
+import { runObjective, buildObjectivePlanFromProposal } from '../orchestration/objective-engine.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -152,6 +153,7 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
         break;
       }
 
+      let humanApproved = false;
       if (isSensitive(action.tool, action.args)) {
         const approval = await enqueueApproval({ runId: run.id, tool: action.tool, args: action.args, reasoning: action.reasoning, goal });
         event({ type: 'awaiting_approval', approvalId: approval.id, tool: action.tool });
@@ -165,15 +167,19 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
           state.finished = true; state.finalStatus = 'failed'; state.finalError = `Human denied approval: ${decision}`;
           break;
         }
+        humanApproved = true;
       }
 
       const stepRow = steps.create({ runId: run.id, seq: state.steps.length + 1, action, reasoning: action.reasoning });
       steps.start(stepRow.id);
       event({ type: 'step_start', stepId: stepRow.id, tool: action.tool });
 
+      const isSupervisorObjective = action.tool === 'supervisor_execute_objective';
       const execResult = await executeWithRetry(action, {
-        stepId: stepRow.id, stepTimeoutMs: config.agent.stepTimeoutMs,
-        maxRetries: config.agent.maxRetriesPerStep, context: { taskId: task?.id, runId: run.id },
+        stepId: stepRow.id,
+        stepTimeoutMs: isSupervisorObjective ? config.agent.totalTimeoutMs : config.agent.stepTimeoutMs,
+        maxRetries: isSupervisorObjective ? 0 : config.agent.maxRetriesPerStep,
+        context: { taskId: task?.id, runId: run.id, humanApproved },
       });
 
       if (execResult.ok) {
@@ -619,7 +625,7 @@ function withTimeout(promise, ms) {
   const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Step timed out after ${ms} ms`)), ms); });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
-async function executeAction(action, context = {}) {
+export async function executeAction(action, context = {}) {
   const { tool, args = {} } = action;
   switch (tool) {
     case 'browser_navigate': {
@@ -766,6 +772,25 @@ async function executeAction(action, context = {}) {
       proposals.markReady(saved.id);
       opportunities.updateOpportunity(args.opportunityId, { status: 'AWAITING_APPROVAL' });
       return { success: true, proposalId: saved.id, status: 'AWAITING_APPROVAL' };
+    }
+    case 'supervisor_execute_objective': {
+      if (context.humanApproved !== true) throw new Error('Supervisor objective execution requires an explicit human approval');
+      if (!args.objective || !Array.isArray(args.plan?.steps)) throw new Error('supervisor_execute_objective requires an objective and an explicit plan.steps array');
+      const plan = buildObjectivePlanFromProposal({
+        objective: args.objective,
+        proposedSteps: args.plan.steps,
+        maxSteps: args.maxSteps,
+      });
+      const approvedStepIds = plan.steps.map((step) => step.id).filter(Boolean);
+      return runObjective({
+        objective: args.objective,
+        plan,
+        approvedStepIds,
+        maxSteps: args.maxSteps,
+      }, {
+        maxConcurrency: args.maxConcurrency,
+        maxRetries: args.maxRetries,
+      });
     }
     case 'prepare_outreach': {
       // Phase 5A: local draft only — no SMTP, no form submit, no CONTACTED.
