@@ -27,6 +27,16 @@ describe("browser host policy", () => {
     ]) expect(checkBrowserHost(url).allow, url).toBe(false);
   });
 
+  it("permits ephemeral loopback fixtures only in explicit test mode", () => {
+    vi.stubEnv("NODE_ENV", "test");
+    vi.stubEnv("CONTROL_BROWSER_ALLOW_LOOPBACK_TEST_TARGETS", "true");
+    vi.stubEnv("CONTROL_BROWSER_ALLOWLIST", "127.0.0.1");
+    expect(checkBrowserHost("http://127.0.0.1:38187/").allow).toBe(true);
+
+    vi.stubEnv("NODE_ENV", "production");
+    expect(checkBrowserHost("http://127.0.0.1:38187/").allow).toBe(false);
+  });
+
   it("keeps main-frame navigation allowlisted while permitting safe public subresources", () => {
     vi.stubEnv("CONTROL_BROWSER_ALLOWLIST", "example.com");
     expect(checkBrowserHost("https://www.example.com/").allow).toBe(true);

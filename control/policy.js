@@ -71,6 +71,12 @@ function isBlockedIpv6(host) {
   return firstHextet < 0x2000 || firstHextet > 0x3fff;
 }
 
+function isLoopbackTestTarget(host) {
+  return process.env.NODE_ENV === 'test' &&
+    process.env.CONTROL_BROWSER_ALLOW_LOOPBACK_TEST_TARGETS === 'true' &&
+    (host === '127.0.0.1' || host === '::1');
+}
+
 function isBlockedHostname(host) {
   const value = host.toLowerCase().replace(/\.$/, '');
   return value === 'localhost' ||
@@ -85,12 +91,13 @@ export function checkBrowserHost(url, { requireAllowlist = true } = {}) {
   try {
     const u = new URL(url);
     const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    const loopbackTestTarget = isLoopbackTestTarget(host);
     if (!['http:', 'https:'].includes(u.protocol)) return { allow:false, status:400, reason:'only HTTP(S) browser targets are allowed' };
     if (u.username || u.password) return { allow:false, status:400, reason:'URL credentials are not allowed' };
-    if (u.port && u.port !== (u.protocol === 'https:' ? '443' : '80')) return { allow:false, status:400, reason:'non-standard browser ports are not allowed' };
-    if (isBlockedHostname(host)) return { allow:false, status:403, reason:`host \"${host}\" is local or reserved` };
+    if (!loopbackTestTarget && u.port && u.port !== (u.protocol === 'https:' ? '443' : '80')) return { allow:false, status:400, reason:'non-standard browser ports are not allowed' };
+    if (!loopbackTestTarget && isBlockedHostname(host)) return { allow:false, status:403, reason:`host \"${host}\" is local or reserved` };
     const ipVersion = isIP(host);
-    if ((ipVersion === 4 && isBlockedIpv4(host)) || (ipVersion === 6 && isBlockedIpv6(host))) {
+    if (!loopbackTestTarget && ((ipVersion === 4 && isBlockedIpv4(host)) || (ipVersion === 6 && isBlockedIpv6(host)))) {
       return { allow:false, status:403, reason:`host \"${host}\" resolves to a non-public IP range` };
     }
     if (BLOCKED_HOST_HINTS.some(h => host.includes(h))) return { allow:false, status:403, reason:`host \"${host}\" is blocked (payment/checkout)` };
