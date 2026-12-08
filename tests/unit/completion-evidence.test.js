@@ -24,6 +24,52 @@ describe('completion evidence gate', () => {
     ])).toBe(false);
   });
 
+  it('rejects non-success tool payloads even when the tool wrapper returned successfully', () => {
+    expect(hasCompletionEvidence([{ tool: 'github.modify_file', status: 'success', observation: { ok: false, error: 'write denied' } }])).toBe(false);
+    expect(hasCompletionEvidence([{ tool: 'github.run_tests', status: 'success', observation: { ok: true } }])).toBe(false);
+    expect(hasCompletionEvidence([{ tool: 'supervisor_execute_objective', status: 'success', observation: { ok: true, status: 'FAILED', qualityGate: { status: 'FAILED' } } }])).toBe(false);
+  });
+
+  it('requires the latest action to succeed, not merely any earlier action', () => {
+    expect(hasCompletionEvidence([
+      { tool: 'browser_navigate', status: 'success', observation: { url: 'https://example.com' } },
+      { tool: 'browser_click', status: 'failed', errorMessage: 'target not found' },
+    ])).toBe(false);
+  });
+
+  it('rejects failed or approval-pending supervisor objectives even if a later unrelated tool succeeds', () => {
+    expect(hasCompletionEvidence([
+      { tool: 'supervisor_execute_objective', status: 'success', observation: { ok: false, status: 'AWAITING_APPROVAL', qualityGate: { status: 'PENDING' } } },
+      { tool: 'browser_snapshot', status: 'success', observation: { elements: ['e1'] } },
+    ])).toBe(false);
+    expect(hasCompletionEvidence([
+      { tool: 'supervisor_execute_objective', status: 'success', observation: { ok: false, status: 'FAILED', qualityGate: { status: 'FAILED' } } },
+      { tool: 'browser_snapshot', status: 'success', observation: { elements: ['e1'] } },
+    ])).toBe(false);
+  });
+
+  it('accepts a supervisor objective only when execution completed and independent QA passed', () => {
+    expect(hasCompletionEvidence([{
+      tool: 'supervisor_execute_objective',
+      status: 'success',
+      observation: { ok: true, status: 'COMPLETED', qualityGate: { status: 'PASSED' }, results: [{ stepId: 'qa', status: 'success' }] },
+    }])).toBe(true);
+    expect(hasCompletionEvidence([{
+      tool: 'supervisor_execute_objective',
+      status: 'success',
+      observation: { ok: true, status: 'COMPLETED', qualityGate: { status: 'FAILED' } },
+    }])).toBe(false);
+  });
+
+
+
+  it('accepts a successful proposal receipt while the opportunity awaits human approval', () => {
+    expect(hasCompletionEvidence([{ tool: 'save_proposal', status: 'success', observation: {
+      success: true, proposalId: 'proposal-1', opportunityId: 'opportunity-1', sampleId: 'sample-1',
+      status: 'READY', opportunityStatus: 'AWAITING_APPROVAL',
+    } }])).toBe(true);
+  });
+
   it('accepts successful recovery evidence even when an earlier attempt failed', () => {
     expect(hasCompletionEvidence([
       { tool: 'browser_click', status: 'failed', errorMessage: 'stale target' },

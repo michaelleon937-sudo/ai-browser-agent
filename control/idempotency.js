@@ -4,7 +4,23 @@
 import crypto from 'node:crypto';
 import { controlIdempotency } from '../database/index.js';
 
+function canonicalize(value) {
+  if (Array.isArray(value)) return value.map((item) => canonicalize(item));
+  if (value && typeof value === 'object') {
+    return Object.keys(value).sort().reduce((result, key) => {
+      if (value[key] !== undefined) result[key] = canonicalize(value[key]);
+      return result;
+    }, {});
+  }
+  return value;
+}
+
 export function hashRequest(toolName, body) {
+  return crypto.createHash('sha256').update(`${toolName}:${JSON.stringify(canonicalize(body || {}))}`).digest('hex');
+}
+
+// Compatibility with records created before canonical key ordering was added.
+export function legacyHashRequest(toolName, body) {
   return crypto.createHash('sha256').update(`${toolName}:${JSON.stringify(body || {})}`).digest('hex');
 }
 
