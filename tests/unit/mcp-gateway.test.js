@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import http from 'node:http';
-import { MCP_TOOL_DEFINITIONS } from '../../mcp/tools.js';
 
 const invokeControlTool = vi.fn(async ({ toolName, args, idempotencyKey, source }) => ({
   ok: true,
@@ -329,7 +328,7 @@ describe('MCP agent-to-agent messaging tools', () => {
     expect(names).toContain('agent_message_ack');
     for (const name of ['agent_message_send', 'agent_message_inbox', 'agent_message_outbox', 'agent_message_ack']) {
       const definition = MCP_TOOL_DEFINITIONS.find((tool) => tool.mcpName === name);
-      expect(definition.controlName).toMatch(/^agent\.message_/);
+      expect(definition.controlName.startsWith('agent.message_')).toBe(true);
       expect(definition.inputSchema.additionalProperties).toBe(false);
     }
   });
