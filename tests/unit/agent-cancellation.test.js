@@ -25,12 +25,29 @@ afterAll(async () => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
 
+async function createActiveRun() {
+  const task = tasks.create({ name: 'Cancellation test', goal: 'Stop the active run safely' });
+  const run = runs.start({ taskId: task.id });
+  return { task, run, execution: runAgent({ taskId: task.id, runId: run.id }) };
+}
+
 describe('cooperative agent run cancellation', () => {
-  it('aborts an active model step and persists the cancelled task/run state', async () => {
-    providerMock.nextAction.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve({ done: true }), 80)));
-    const task = tasks.create({ name: 'Cancellation test', goal: 'Stop the active run safely' });
-    const run = runs.start({ taskId: task.id });
-    const execution = runAgent({ taskId: task.id, runId: run.id });
+  it('observes a durable cancellation request from a separate Control process', async () => {
+    providerMock.nextAction.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve({ done: true }), 1_200)));
+    const { task, run, execution } = await createActiveRun();
+
+    await vi.waitFor(() => expect(providerMock.nextAction).toHaveBeenCalled(), { timeout: 2_000 });
+    expect(runs.requestCancel(run.id).status).toBe('cancelling');
+
+    const result = await execution;
+    expect(result.status).toBe('cancelled');
+    expect(runs.get(run.id).status).toBe('cancelled');
+    expect(tasks.get(task.id).status).toBe('cancelled');
+  });
+
+  it('aborts the local active run immediately and persists its cancelled state', async () => {
+    providerMock.nextAction.mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve({ done: true }), 500)));
+    const { task, run, execution } = await createActiveRun();
 
     await vi.waitFor(() => expect(providerMock.nextAction).toHaveBeenCalled(), { timeout: 2_000 });
     expect(cancelRun(run.id)).toMatchObject({ cancelled: true, runId: run.id });
