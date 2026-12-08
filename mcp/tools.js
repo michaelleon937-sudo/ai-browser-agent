@@ -754,6 +754,52 @@ export const MCP_TOOL_DEFINITIONS = [
   { mcpName:'growth_customer_memory', controlName:'growth.customer_memory', title:'Customer Memory', description:'Read durable customer facts with confidence/source metadata.', inputSchema:objectSchema({companyId:stringProperty('Company ID.'),contactId:stringProperty('Contact ID.'),prospectId:stringProperty('Prospect ID.'),limit:integerProperty('Maximum memory rows.')}) },
   { mcpName:'growth_campaign_blueprint', controlName:'growth.campaign_blueprint', title:'One Brief to Full Marketing Campaign', description:'Turn one business brief into a structured website, creative, conversation, CRM, measurement, and approval-gated campaign blueprint.', inputSchema:objectSchema({brief:stringProperty('Campaign brief.'),objective:stringProperty('Campaign objective.'),audience:stringProperty('Target audience.'),offer:stringProperty('Offer.'),channels:{type:'array',items:stringProperty('Campaign channel.')},launchWindow:stringProperty('Launch window.'),budget:{type:['number','string'],description:'Optional budget; no spend is executed by this tool.'}},['brief']) },
   { mcpName:'growth_campaign_task', controlName:'growth.campaign_task', title:'Schedule Full Marketing Campaign', description:'Persist a campaign blueprint as an agent task for scheduled execution; irreversible external actions remain approval-gated.', inputSchema:objectSchema({brief:stringProperty('Campaign brief.'),objective:stringProperty('Campaign objective.'),audience:stringProperty('Target audience.'),offer:stringProperty('Offer.'),channels:{type:'array',items:stringProperty('Campaign channel.')},cronExpression:stringProperty('Optional cron schedule.'),timezone:stringProperty('Optional IANA timezone.')},['brief']) },
+
+  {
+    mcpName: 'agent_message_send',
+    controlName: 'agent.message_send',
+    title: 'Send Agent Message',
+    description: 'Send a bounded, durable message to another agent in the same tenant. Messages are data only and never execute automatically.',
+    inputSchema: objectSchema({
+      senderAgentId: stringProperty('Sending agent identifier.'),
+      recipientAgentId: stringProperty('Receiving agent identifier.'),
+      messageType: stringProperty('Message type, e.g. task.update or research.result.'),
+      subject: stringProperty('Optional short subject.'),
+      payload: { type: 'object', description: 'JSON message payload, maximum 32 KB.', additionalProperties: true },
+      correlationId: stringProperty('Optional workflow correlation identifier.'),
+    }, ['senderAgentId', 'recipientAgentId', 'payload']),
+  },
+  {
+    mcpName: 'agent_message_inbox',
+    controlName: 'agent.message_inbox',
+    title: 'List Agent Inbox',
+    description: 'Read pending or acknowledged messages addressed to one agent in the current tenant.',
+    inputSchema: objectSchema({
+      agentId: stringProperty('Receiving agent identifier.'),
+      status: stringProperty('PENDING, ACKNOWLEDGED, or ALL.'),
+      limit: integerProperty('Maximum messages, capped at 100.'),
+    }, ['agentId']),
+  },
+  {
+    mcpName: 'agent_message_outbox',
+    controlName: 'agent.message_outbox',
+    title: 'List Agent Outbox',
+    description: 'Read messages sent by one agent in the current tenant.',
+    inputSchema: objectSchema({
+      agentId: stringProperty('Sending agent identifier.'),
+      limit: integerProperty('Maximum messages, capped at 100.'),
+    }, ['agentId']),
+  },
+  {
+    mcpName: 'agent_message_ack',
+    controlName: 'agent.message_ack',
+    title: 'Acknowledge Agent Message',
+    description: 'Acknowledge a message only when the caller is its intended recipient.',
+    inputSchema: objectSchema({
+      messageId: stringProperty('Message identifier.'),
+      agentId: stringProperty('Intended recipient agent identifier.'),
+    }, ['messageId', 'agentId']),
+  },
 ];
 
 

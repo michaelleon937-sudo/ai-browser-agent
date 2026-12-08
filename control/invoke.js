@@ -198,7 +198,10 @@ export async function invokeControlTool(opts = {}) {
       idempotencyStarted = true;
     }
 
-    const result = await runTool(toolName, args, { operatorId, requestId, source, tenantId });
+    const executionArgs = toolName === 'agent.message_send' && !args.idempotencyKey && idempotencyKey
+      ? { ...args, idempotencyKey }
+      : args;
+    const result = await runTool(toolName, executionArgs, { operatorId, requestId, source, tenantId });
     if (result && typeof result === 'object' && result.ok === false) {
       const err = new Error(result.error || result.message || `Tool ${toolName} reported ok=false`);
       err.status = Number.isInteger(result.status) && result.status >= 400 ? result.status : 502;
