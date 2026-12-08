@@ -220,7 +220,7 @@ export async function modifyFile(args = {}) {
   try {
     const existing = await gh('/contents/' + encodeURI(args.path) + '?ref=' + encodeURIComponent(branch));
     sha = existing.sha;
-    if (existing.encoding === 'base64' && String(existing.content || '').replace(/\s/g, '') === desiredContent) {
+    if (existing.encoding === 'base64' && String(existing.content || '').replaceAll(String.fromCharCode(10), '').replaceAll(String.fromCharCode(13), '').replaceAll(' ', '').replaceAll(String.fromCharCode(9), '') === desiredContent) {
       return { ok: true, unchanged: true, path: args.path, branch, contentSha: existing.sha, htmlUrl: existing.html_url };
     }
   } catch (error) {
