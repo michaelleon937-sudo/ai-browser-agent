@@ -22,6 +22,7 @@ CLOUDMAILIN_OUTBOUND_TEST_MODE = "true"
 EMAIL_AUTOREPLY_ENABLED = "false"
 EMAIL_NOTIFICATIONS_ENABLED = "false"
 AI_MODEL = "@cf/openai/gpt-oss-20b"
+NEXORA_EMAIL_ASSISTANT_URL = "https://nexora-intelligence-git-fe-5fe134-michaelleon937-sudos-projects.vercel.app/api/agent/email-assistant"
 
 [ai]
 binding = "AI"
@@ -43,3 +44,7 @@ class_name = "ReplayGuard"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["ReplayGuard"]
+
+[[previews.durable_objects.bindings]]
+name = "REPLAY_GUARD"
+class_name = "ReplayGuard"
