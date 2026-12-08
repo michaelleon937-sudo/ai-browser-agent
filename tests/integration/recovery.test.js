@@ -6,7 +6,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import os from 'node:os';
 import path from 'node:path';
 
-let runAgent, browser, migrate, closeDb, errors, listPending, recordDecision;
+let runAgent, browser, migrate, closeDb, errors, recordDecision;
 
 beforeAll(async () => {
   process.env.AI_PROVIDER = 'stub';
@@ -16,24 +16,24 @@ beforeAll(async () => {
   process.env.AGENT_STEP_TIMEOUT_MS = '5000';
   ({ runAgent } = await import('../../agent/index.js'));
   ({ migrate, closeDb, errors } = await import('../../database/index.js'));
-  ({ listPending, recordDecision } = await import('../../agent/approval.js'));
+  ({ recordDecision } = await import('../../agent/approval.js'));
   browser = (await import('../../browser/index.js')).default;
   migrate();
 });
 
 async function runWithTestApprovals(goal) {
-  let settled = false;
-  const runPromise = runAgent({ goal }).finally(() => { settled = true; });
-  const deadline = Date.now() + 20_000;
-  while (!settled && Date.now() < deadline) {
-    // Exercise the real approval flow while keeping this synthetic test run
-    // deterministic; the stub agent and test environment have no live actions.
-    for (const request of listPending()) {
-      recordDecision(request.id, 'approve', 'integration-test');
-    }
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  return runPromise;
+  let approvals = 0;
+  const result = await runAgent({
+    goal,
+    onEvent: (event) => {
+      if (event?.type === 'awaiting_approval' && event.approvalId) {
+        approvals += 1;
+        recordDecision(event.approvalId, 'approve', 'integration-test');
+      }
+    },
+  });
+  if (approvals === 0) throw new Error('Expected the recovery test to exercise a sensitive-action approval');
+  return result;
 }
 
 afterAll(async () => {
