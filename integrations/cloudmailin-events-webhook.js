@@ -4,6 +4,7 @@
 import { clientDeliveries } from '../database/client-delivery-store.js';
 import { clientDeliveryEvents } from '../database/client-delivery-event-store.js';
 import { verifyCloudMailinEventsAuthorization, hashEventPayload } from './cloudmailin-outbound.js';
+import { resolveWebhookTenantScope } from './webhook-tenant-context.js';
 
 const ROUTE = '/api/outbound/email/cloudmailin/events';
 const MAX_BODY_BYTES = 512 * 1024;
@@ -70,6 +71,8 @@ export function installCloudMailinOutboundEventsWebhook(server, { route = ROUTE 
     try {
       const verification = verifyCloudMailinEventsAuthorization(req.headers.authorization);
       if (!verification.ok) return json(res, verification.status, { ok: false, error: verification.reason });
+      const tenantScope = resolveWebhookTenantScope('CloudMailin outbound events');
+      if (!tenantScope.ok) return json(res, tenantScope.status || 503, { ok: false, error: tenantScope.reason });
       const raw = await readBody(req);
       let payload;
       try { payload = JSON.parse(raw); } catch { return json(res, 400, { ok: false, error: 'invalid JSON payload' }); }

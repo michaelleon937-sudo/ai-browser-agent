@@ -14,6 +14,7 @@
 import { handlePaymentWebhook } from './verification.js';
 import { getPaymentMode } from './mode.js';
 import crypto from 'node:crypto';
+import { resolveWebhookTenantScope } from '../webhook-tenant-context.js';
 
 export function captureRawBody(req, _res, buf) {
   if (buf && buf.length) {
@@ -50,6 +51,8 @@ function checkMpesaCallbackAuth(headers = {}) {
 
 async function handleMpesaCallbackHttp(req, res) {
   try {
+    const tenantScope = resolveWebhookTenantScope('M-Pesa');
+    if (!tenantScope.ok) return res.status(tenantScope.status || 503).json({ ok: false, reason: tenantScope.reason });
     let body = req.body;
     if (body === undefined || body === null) {
       return res.status(400).json({ ResultCode: 1, ResultDesc: 'malformed JSON' });
@@ -112,6 +115,8 @@ async function handleMpesaCallbackHttp(req, res) {
 
 async function handleStakabaCallbackHttp(req, res) {
   try {
+    const tenantScope = resolveWebhookTenantScope('Stakaba');
+    if (!tenantScope.ok) return res.status(tenantScope.status || 503).json({ ok: false, reason: tenantScope.reason });
     let body = req.body;
     if (body === undefined || body === null) {
       return res.status(400).json({ ok: false, reason: 'malformed JSON' });
@@ -154,6 +159,8 @@ async function handleStakabaCallbackHttp(req, res) {
 export function mountPaymentWebhooks(app) {
   app.post('/webhooks/stripe', expressRawJson(), async (req, res) => {
     try {
+      const tenantScope = resolveWebhookTenantScope('Stripe');
+      if (!tenantScope.ok) return res.status(tenantScope.status || 503).json({ ok: false, reason: tenantScope.reason });
       const mode = getPaymentMode();
       if (mode === 'live') {
         return res.status(403).json({ error: 'live webhooks disabled in Phase 8A' });

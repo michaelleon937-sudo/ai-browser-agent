@@ -93,6 +93,7 @@ export function normalizeCloudMailinInbound(payload = {}) {
     receivedAt: String(receivedAt),
     rawMetadata: {
       verificationState: 'VERIFIED_CLOUDMAILIN_AUTH',
+      tenantBindingState: 'UNBOUND',
       envelopeSender: envelopeSender ? String(envelopeSender) : null,
       recipients,
       headerRecipient: headerRecipient ? String(headerRecipient) : null,

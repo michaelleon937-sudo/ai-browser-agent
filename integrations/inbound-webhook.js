@@ -3,6 +3,7 @@
 import { ingestA2InboundMessage } from './a2-safe-ingestion.js';
 import { normalizeCloudMailinInbound, verifyCloudMailinAuthorization } from './inbound-cloudmailin.js';
 import { queueEmailReplyDraft } from './email-reply-workflow.js';
+import { resolveWebhookTenantScope } from './webhook-tenant-context.js';
 
 // The deployed CloudMailin configuration uses this existing callback path.
 // Keep the URL stable while removing all Resend/Swiv provider logic.
@@ -54,6 +55,9 @@ export function installInboundEmailWebhook(server, { route = ROUTE } = {}) {
         });
       }
 
+      const tenantScope = resolveWebhookTenantScope('CloudMailin inbound');
+      if (!tenantScope.ok) return json(res, tenantScope.status || 503, { ok: false, error: tenantScope.reason });
+
       const rawBody = await readBody(req, MAX_BODY_BYTES);
       let payload;
       try {
@@ -63,6 +67,7 @@ export function installInboundEmailWebhook(server, { route = ROUTE } = {}) {
       }
 
       const normalized = normalizeCloudMailinInbound(payload);
+      normalized.rawMetadata = { ...normalized.rawMetadata, tenantBindingState: tenantScope.bindingState };
       const result = ingestA2InboundMessage({ normalized });
 
       // Acknowledge CloudMailin immediately. Drafting is deliberately asynchronous
