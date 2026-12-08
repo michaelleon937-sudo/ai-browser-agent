@@ -444,10 +444,12 @@ export async function runObjective(input = {}, options = {}) {
         if (step.tool === 'github.run_tests' && branchSource && !args.ref) args.ref = branchSource.branch;
       }
       if (step.tool === 'github.get_test_results') {
-        const dispatch = dependencyResults.find((value) => value?.dispatched && value?.workflow === 'verify.yml');
+        const dispatch = dependencyResults.find((value) => (value?.dispatched || value?.reused) && value?.workflow === 'verify.yml');
         if (dispatch) {
           args.ref ||= dispatch.ref;
           args.after ||= dispatch.dispatchedAt;
+          args.headSha ||= dispatch.headSha;
+          args.runId ||= dispatch.runId;
           args.waitForCompletionMs ||= 180000;
           args.requireSuccess = true;
         }
