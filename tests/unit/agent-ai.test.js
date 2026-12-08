@@ -146,11 +146,11 @@ describe('agent/ai', () => {
     expect(isSensitive('browser_press', { key: 'Tab' }, observation)).toBe(false);
   });
 
-  it('requires approval for page JavaScript that can submit forms or issue network requests', () => {
+  it('requires approval for all page JavaScript execution', () => {
     config.agent.humanApprovalRequired = true;
     expect(isSensitive('browser_evaluate', { fn: "document.querySelector('form').requestSubmit()" })).toBe(true);
     expect(isSensitive('browser_evaluate', { fn: "fetch('/api/send', { method: 'POST' })" })).toBe(true);
-    expect(isSensitive('browser_evaluate', { fn: 'document.title' })).toBe(false);
+    expect(isSensitive('browser_evaluate', { fn: 'document.title' })).toBe(true);
   });
 
   it('requires approval for risky drag targets and obfuscated page mutation calls', () => {
@@ -163,9 +163,16 @@ describe('agent/ai', () => {
     expect(isSensitive('browser_evaluate', { fn: "window['fetch']('/api/delete')" })).toBe(true);
   });
 
-  it('keeps browser action approval gates configurable while always gating supervisor objectives', () => {
+  it('does not let the global approval flag disable critical browser safeguards', () => {
     config.agent.humanApprovalRequired = false;
-    expect(isSensitive('browser_click', { target: 'e1' })).toBe(false);
+    const observation = { url: 'https://example.com/inbox', title: 'Inbox', elements: [
+      { ref: 'e1', role: 'button', name: 'Send message' },
+      { ref: 'e2', role: 'button', name: 'Open settings' },
+    ] };
+    expect(isSensitive('browser_click', { target: 'e1' }, observation)).toBe(true);
+    expect(isSensitive('browser_click', { target: 'e2' }, observation)).toBe(false);
+    expect(isSensitive('browser_evaluate', { fn: 'document.title' })).toBe(true);
+    expect(isSensitive('browser_drag', { startTarget: 'e1', endTarget: 'e2' }, observation)).toBe(true);
     expect(isSensitive('supervisor_execute_objective', {})).toBe(true);
   });
 

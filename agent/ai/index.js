@@ -552,16 +552,16 @@ export function getProvider() {
 
 const SENSITIVE_TOOLS = new Set([
   'browser_upload_file',
+  'browser_drag',
+  'browser_evaluate',
   'request_human_approval',
   'supervisor_execute_objective',
 ]);
-const HIGH_IMPACT_ACTION = /\b(?:send|submit|publish|post|share|buy|purchase|checkout|pay|payment|transfer|delete|remove|cancel|confirm|book|reserve|place order|invite|approve|merge|deploy)\b/i;
-const HIGH_IMPACT_PAGE = /\b(?:checkout|payment|billing|bank transfer|money transfer|delete account|cancel subscription)\b/i;
-const PAGE_MUTATION = /\b(?:fetch|XMLHttpRequest|sendBeacon|dispatchEvent|click|submit|requestSubmit)\b/i;
+const HIGH_IMPACT_ACTION = /\b(?:send|submit|publish|post|share|buy|purchase|checkout|pay|payment|transfer|delete|remove|cancel|confirm|book|reserve|place order|invite|approve|merge|deploy|save|update|apply|upload|create|add|subscribe|unsubscribe)\b/i;
+const HIGH_IMPACT_PAGE = /\b(?:checkout|payment|billing|invoice|bank|wallet|subscription|money transfer|delete account|cancel subscription|place order)\b/i;
 
 export function isSensitive(tool, args = {}, observation = null) {
-  if (tool === 'supervisor_execute_objective') return true;
-  if (!config.agent?.humanApprovalRequired) return false;
+  // Hard safety boundaries remain active even when optional approvals are disabled.
   if (SENSITIVE_TOOLS.has(tool)) return true;
 
   if (tool === 'browser_type' || tool === 'browser_fill') {
@@ -573,37 +573,21 @@ export function isSensitive(tool, args = {}, observation = null) {
   const target = String(args?.target || '').trim();
   const selected = elements.find((element) => element?.ref === target);
   const targetText = [target, selected?.name, selected?.role, selected?.type].filter(Boolean).join(' ');
-  const pageText = [observation?.url, observation?.title].filter(Boolean).join(' ');
+  const pageText = [observation?.url, observation?.title, observation?.visibleText, observation?.textPreview]
+    .filter(Boolean).join(' ');
 
   if (tool === 'browser_click') {
     if (!observation) return true;
     if (HIGH_IMPACT_ACTION.test(targetText) || HIGH_IMPACT_PAGE.test(pageText)) return true;
-    // CSS selectors cannot be mapped reliably to snapshot refs. If the page
-    // contains a high-impact control, require approval for selector-based clicks.
     if (!/^e\d+$/.test(target) && elements.some((element) =>
       HIGH_IMPACT_ACTION.test([element?.name, element?.role, element?.type].filter(Boolean).join(' ')))) return true;
     return false;
   }
 
-  if (tool === 'browser_press' && /^(Enter|NumpadEnter|Space)$/i.test(String(args?.key || ''))) {
+  if (tool === 'browser_press' && /\b(?:Enter|NumpadEnter|Space|Return)\b/i.test(String(args?.key || ''))) {
     return !observation
       || HIGH_IMPACT_PAGE.test(pageText)
       || elements.some((element) => HIGH_IMPACT_ACTION.test([element?.name, element?.role, element?.type].filter(Boolean).join(' ')));
-  }
-
-  if (tool === 'browser_drag') {
-    const targets = [args?.startTarget, args?.endTarget].map((value) => String(value || '').trim()).filter(Boolean);
-    const selectedTargets = elements.filter((element) => targets.includes(element?.ref));
-    const dragText = [...targets, ...selectedTargets.flatMap((element) => [element?.name, element?.role, element?.type])]
-      .filter(Boolean).join(' ');
-    if (!observation || HIGH_IMPACT_PAGE.test(pageText) || HIGH_IMPACT_ACTION.test(dragText)) return true;
-    if (targets.some((target) => !/^e\d+$/.test(target)) && elements.some((element) =>
-      HIGH_IMPACT_ACTION.test([element?.name, element?.role, element?.type].filter(Boolean).join(' ')))) return true;
-    return false;
-  }
-
-  if (tool === 'browser_evaluate') {
-    return PAGE_MUTATION.test(String(args?.fn || ''));
   }
 
   return false;
