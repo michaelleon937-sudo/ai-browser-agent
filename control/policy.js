@@ -1,3 +1,5 @@
+import { isIP } from "node:net";
+
 // control/policy.js
 // Deny-by-default Control policy. Forbidden actions are never registered.
 
@@ -47,13 +49,57 @@ export function evaluatePolicy({toolName,args={}}={}) {
   }
   return{allow:true,status:200,reason:'ok'};
 }
-export function checkBrowserHost(url){
-  try{
-    const u=new URL(url),host=u.hostname.toLowerCase();
-    if(BLOCKED_HOST_HINTS.some(h=>host.includes(h)))return{allow:false,status:403,reason:`host \"${host}\" is blocked (payment/checkout)`};
-    const fromEnv=process.env.CONTROL_BROWSER_ALLOWLIST;
-    const allowlist=(fromEnv!=null&&fromEnv!==''?fromEnv:'example.com,github.com,wikipedia.org,tavily.com').split(',').map(s=>s.trim().toLowerCase()).filter(Boolean);
-    if(allowlist.length&&!allowlist.some(d=>host===d||host.endsWith(`.${d}`)))return{allow:false,status:403,reason:`host \"${host}\" is not on CONTROL_BROWSER_ALLOWLIST`};
-    return{allow:true,status:200,reason:'ok'};
-  }catch{return{allow:false,status:400,reason:'invalid URL'};}
+function isBlockedIpv4(host) {
+  const [a, b, c, d] = host.split('.').map(Number);
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) ||
+    (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+    (a === 203 && b === 0 && c === 113) ||
+    (a === 255 && b === 255 && c === 255 && d === 255);
+}
+
+function isBlockedIpv6(host) {
+  const value = host.toLowerCase();
+  if (value === '::' || value === '::1' || value.startsWith('::ffff:')) return true;
+  if (value.startsWith('fc') || value.startsWith('fd') || /^fe[89ab]/.test(value) || value.startsWith('ff')) return true;
+  if (value.startsWith('2001:db8:') || value.startsWith('2002:') || value.startsWith('64:ff9b:1:')) return true;
+  const firstHextet = Number.parseInt(value.split(':')[0] || '0', 16);
+  return firstHextet < 0x2000 || firstHextet > 0x3fff;
+}
+
+function isBlockedHostname(host) {
+  const value = host.toLowerCase().replace(/\.$/, '');
+  return value === 'localhost' ||
+    ['.localhost', '.local', '.internal', '.test', '.invalid', '.example', '.home.arpa', '.onion'].some(suffix => value.endsWith(suffix));
+}
+
+/**
+ * Validate a browser target. `requireAllowlist:false` is only for public
+ * subresources; private/local targets and blocked payment hosts remain denied.
+ */
+export function checkBrowserHost(url, { requireAllowlist = true } = {}) {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    if (!['http:', 'https:'].includes(u.protocol)) return { allow:false, status:400, reason:'only HTTP(S) browser targets are allowed' };
+    if (u.username || u.password) return { allow:false, status:400, reason:'URL credentials are not allowed' };
+    if (u.port && u.port !== (u.protocol === 'https:' ? '443' : '80')) return { allow:false, status:400, reason:'non-standard browser ports are not allowed' };
+    if (isBlockedHostname(host)) return { allow:false, status:403, reason:`host \"${host}\" is local or reserved` };
+    const ipVersion = isIP(host);
+    if ((ipVersion === 4 && isBlockedIpv4(host)) || (ipVersion === 6 && isBlockedIpv6(host))) {
+      return { allow:false, status:403, reason:`host \"${host}\" resolves to a non-public IP range` };
+    }
+    if (BLOCKED_HOST_HINTS.some(h => host.includes(h))) return { allow:false, status:403, reason:`host \"${host}\" is blocked (payment/checkout)` };
+    const fromEnv = process.env.CONTROL_BROWSER_ALLOWLIST;
+    const allowlist = (fromEnv != null && fromEnv !== '' ? fromEnv : 'example.com,github.com,wikipedia.org,tavily.com').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+    if (requireAllowlist && allowlist.length && !allowlist.some(d => host === d || host.endsWith(`.${d}`))) {
+      return { allow:false, status:403, reason:`host \"${host}\" is not on CONTROL_BROWSER_ALLOWLIST` };
+    }
+    return { allow:true, status:200, reason:'ok' };
+  } catch {
+    return { allow:false, status:400, reason:'invalid URL' };
+  }
 }
