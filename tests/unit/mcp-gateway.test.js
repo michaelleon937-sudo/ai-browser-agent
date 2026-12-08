@@ -66,6 +66,10 @@ const EXPECTED_MAPPINGS = [
   ['agent_get_run', 'agent.get_run'],
   ['agent_get_logs', 'agent.get_logs'],
   ['agent_retry_run', 'agent.retry_run'],
+  ['agent_message_send', 'agent.message_send'],
+  ['agent_message_inbox', 'agent.message_inbox'],
+  ['agent_message_outbox', 'agent.message_outbox'],
+  ['agent_message_ack', 'agent.message_ack'],
   ['browser_open', 'browser.open'],
   ['browser_inspect', 'browser.inspect'],
   ['browser_screenshot', 'browser.screenshot'],
@@ -140,7 +144,7 @@ describe('Remote MCP Gateway', () => {
   });
 
   it('exposes exactly 136 MCP definitions', () => {
-    expect(MCP_TOOL_DEFINITIONS).toHaveLength(136);
+    expect(MCP_TOOL_DEFINITIONS).toHaveLength(140);
   });
 
   it('uses the exact MCP to Control mapping', () => {
@@ -190,7 +194,7 @@ describe('Remote MCP Gateway', () => {
   it('registers all MCP definitions with the MCP server', () => {
     createMcpServerInstance();
 
-    expect(registeredTools).toHaveLength(136);
+    expect(registeredTools).toHaveLength(140);
     expect(registeredTools.map((tool) => tool.name))
       .toEqual(MCP_TOOL_DEFINITIONS.map((definition) => definition.mcpName));
   });
@@ -331,5 +335,25 @@ describe('MCP agent-to-agent messaging tools', () => {
       expect(definition.controlName.startsWith('agent.message_')).toBe(true);
       expect(definition.inputSchema.additionalProperties).toBe(false);
     }
+  });
+});
+
+
+describe('MCP agent-message idempotency forwarding', () => {
+  it('forwards the authenticated request idempotency key to Control', async () => {
+    const send = registeredTools.find((tool) => tool.name === 'agent_message_send');
+    expect(send).toBeTruthy();
+    const key = 'mcp-agent-message-123';
+    await send.handler({
+      senderAgentId: 'planner_agent',
+      recipientAgentId: 'research_agent',
+      payload: { objective: 'collect evidence' },
+      idempotencyKey: key,
+    }, { headers: { 'idempotency-key': key } });
+    expect(invokeControlTool).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: 'agent.message_send',
+      idempotencyKey: key,
+      source: 'mcp',
+    }));
   });
 });

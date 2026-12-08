@@ -148,7 +148,10 @@ export async function invokeControlTool(opts = {}) {
       });
     }
 
-    const result = await runTool(toolName, args, { operatorId, requestId, source, tenantId });
+    const executionArgs = toolName === 'agent.message_send' && !args.idempotencyKey && idempotencyKey
+      ? { ...args, idempotencyKey }
+      : args;
+    const result = await runTool(toolName, executionArgs, { operatorId, requestId, source, tenantId });
     if (isMutatingTool(toolName) && idempotencyKey) {
       completeIdempotency(idempotencyKey, { status: 'completed', result }, tenantId);
     }

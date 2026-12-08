@@ -8,7 +8,7 @@ import { FORBIDDEN_TOOLS, ALLOWED_TOOLS, evaluatePolicy, isForbiddenTool } from 
 import { sanitizeForAudit } from '../../control/audit.js';
 import { canRetry, incrementAttempt, getOrCreateSession } from '../../control/repair.js';
 
-let migrate, closeDb, tasks, runs, operatorAuditLog, controlIdempotency;
+let migrate, closeDb, tasks, runs, operatorAuditLog, controlIdempotency, agentMessages, getDb;
 let createControlRouter;
 let tmpDbPath;
 let app;
@@ -46,7 +46,7 @@ beforeAll(async () => {
   token = 'test-control-token-phase5b';
   process.env.CONTROL_TOKEN = token;
   process.env.MAX_REPAIR_ATTEMPTS = '3';
-  ({ migrate, closeDb, tasks, runs, operatorAuditLog, controlIdempotency } = await import('../../database/index.js'));
+  ({ migrate, closeDb, tasks, runs, operatorAuditLog, controlIdempotency, agentMessages, getDb } = await import('../../database/index.js'));
   migrate();
   ({ createControlRouter } = await import('../../control/index.js'));
   ({ signTenantToken } = await import('../../control/tenant-auth.js'));
@@ -292,5 +292,37 @@ describe('github/render HTTP policy', () => {
       body: { target: 'production', approved: true },
     });
     expect(res.status).toBe(403);
+  });
+});
+
+
+describe('agent-to-agent messaging through Control', () => {
+  it('propagates the gateway idempotency key into the durable message row', async () => {
+    const key = 'control-agent-message-' + Date.now();
+    const body = {
+      senderAgentId: 'coordinator_agent',
+      recipientAgentId: 'worker_agent',
+      messageType: 'task.assign',
+      subject: 'Research task',
+      payload: { task: 'collect public evidence' },
+    };
+    const first = await request('POST', '/api/control/v1/tools/agent.message_send', {
+      headers: { Authorization: 'Bearer ' + token, 'Idempotency-Key': key },
+      body,
+    });
+    expect(first.status).toBe(200);
+    expect(first.json.result.message.status).toBe('PENDING');
+    const messageId = first.json.result.message.id;
+    const stored = getDb().prepare('SELECT idempotency_key FROM agent_messages WHERE id = ?').get(messageId);
+    expect(stored.idempotency_key).toBe(key);
+
+    const replay = await request('POST', '/api/control/v1/tools/agent.message_send', {
+      headers: { Authorization: 'Bearer ' + token, 'Idempotency-Key': key },
+      body,
+    });
+    expect(replay.status).toBe(200);
+    expect(replay.json.replayed).toBe(true);
+    expect(replay.json.result.message.id).toBe(messageId);
+    expect(agentMessages.listInbox({ agentId: 'worker_agent' })).toHaveLength(1);
   });
 });
