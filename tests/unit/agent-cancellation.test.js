@@ -14,14 +14,13 @@ process.env.DATA_DIR = tmpRoot;
 process.env.NODE_ENV = 'test';
 
 const { runAgent, cancelRun } = await import('../../agent/index.js');
-const { tasks, runs, closeAllConnections } = await import('../../database/index.js');
+const { tasks, runs } = await import('../../database/index.js');
 
 beforeEach(() => {
   providerMock.nextAction.mockReset();
 });
 
-afterAll(async () => {
-  await closeAllConnections();
+afterAll(() => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
 
