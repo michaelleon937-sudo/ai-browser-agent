@@ -74,7 +74,7 @@ export const config = {
   },
 
   ai: {
-    provider: process.env.AI_PROVIDER || 'stub',
+    provider: process.env.AI_PROVIDER || (String(process.env.NODE_ENV || 'production').toLowerCase() === 'test' ? 'stub' : 'cloudflare'),
     cloudflare: {
       accountId: process.env.CF_ACCOUNT_ID || '',
       apiToken: process.env.CF_API_TOKEN || '',
@@ -158,8 +158,10 @@ export function validate() {
   if (config.ai.provider === 'openai-compatible') {
     if (!config.ai.openai.apiKey) problems.push('OPENAI_API_KEY is required when AI_PROVIDER=openai-compatible');
   }
-  if (String(config.env || 'production').toLowerCase() === 'production' && config.ai.provider === 'stub') {
-    problems.push('AI_PROVIDER=stub is not allowed in production; configure cloudflare or openai-compatible');
+  const stubAllowed = String(config.env || 'production').toLowerCase() === 'test' ||
+    (String(config.env || 'production').toLowerCase() !== 'production' && process.env.AI_ALLOW_STUB === 'true');
+  if (config.ai.provider === 'stub' && !stubAllowed) {
+    problems.push('AI_PROVIDER=stub is only allowed in NODE_ENV=test or with AI_ALLOW_STUB=true outside production');
   }
   if (!['stub', 'cloudflare', 'openai-compatible'].includes(config.ai.provider)) {
     problems.push(`Unknown AI_PROVIDER "${config.ai.provider}"`);

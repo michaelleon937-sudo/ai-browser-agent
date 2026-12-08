@@ -119,3 +119,22 @@ describe('agent/ai', () => {
     expect(isSensitive('save_proposal', { opportunityId: 'x', sampleId: 'y', pitch: 'z' })).toBe(false);
   });
 });
+
+
+it('does not silently fall back to stub when a real provider is unconfigured', async () => {
+  process.env.NODE_ENV = 'development';
+  delete process.env.AI_PROVIDER;
+  delete process.env.CF_ACCOUNT_ID;
+  delete process.env.CF_API_TOKEN;
+  vi.resetModules();
+  const module = await import('../../agent/ai/index.js?real-provider-required');
+  expect(() => module.getProvider()).toThrow(/CF_ACCOUNT_ID and CF_API_TOKEN/);
+});
+
+it('allows stub only for explicit test-mode execution', async () => {
+  process.env.NODE_ENV = 'test';
+  delete process.env.AI_PROVIDER;
+  vi.resetModules();
+  const module = await import('../../agent/ai/index.js?test-stub-only');
+  expect(module.getProvider()).toBeTruthy();
+});

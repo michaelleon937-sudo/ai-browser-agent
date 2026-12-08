@@ -493,16 +493,29 @@ export const ACTION_TOOLS = [
 ];
 
 export function getProvider() {
-  const name = (config.ai?.provider || 'stub').toLowerCase();
-  if (name === 'cloudflare') return cloudflareProvider({ config });
-  if (name === 'openai' || name === 'openai-compatible') return openaiCompatibleProvider({ config });
+  const name = String(config.ai?.provider || '').trim().toLowerCase();
+  if (!name) throw new Error('AI_PROVIDER must be explicitly configured; refusing an implicit stub fallback');
+  if (name === 'cloudflare') {
+    if (!config.ai.cloudflare.accountId || !config.ai.cloudflare.apiToken) {
+      throw new Error('Cloudflare AI requires CF_ACCOUNT_ID and CF_API_TOKEN; configure a real AI provider before running tasks');
+    }
+    return cloudflareProvider({ config });
+  }
+  if (name === 'openai' || name === 'openai-compatible') {
+    if (!config.ai.openai.apiKey) {
+      throw new Error('OpenAI-compatible AI requires OPENAI_API_KEY; configure a real AI provider before running tasks');
+    }
+    return openaiCompatibleProvider({ config });
+  }
   if (name === 'stub') {
-    if (String(config.env || 'production').toLowerCase() === 'production') {
-      throw new Error('AI_PROVIDER=stub is disabled in production; configure cloudflare or openai-compatible');
+    const env = String(config.env || 'production').toLowerCase();
+    const allowed = env === 'test' || (env !== 'production' && process.env.AI_ALLOW_STUB === 'true');
+    if (!allowed) {
+      throw new Error('AI_PROVIDER=stub is disabled outside test mode unless AI_ALLOW_STUB=true is set in a non-production environment');
     }
     return stubProvider();
   }
-  throw new Error(`Unsupported AI provider: ${name}`);
+  throw new Error('Unsupported AI provider: ' + name);
 }
 
 const SENSITIVE_TOOLS = new Set([
