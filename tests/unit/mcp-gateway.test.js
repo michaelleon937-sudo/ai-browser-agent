@@ -270,7 +270,7 @@ describe('Remote MCP Gateway', () => {
         service: 'mcp-gateway',
         transport: 'streamable-http',
         path: '/mcp',
-        toolCount: 136,
+        toolCount: 140,
       });
 
       const unauthorized = await fetch(`http://127.0.0.1:${port}/mcp`, {
@@ -329,6 +329,8 @@ describe('MCP agent-to-agent messaging tools', () => {
   beforeEach(async () => {
     registeredTools.length = 0;
     invokeControlTool.mockClear();
+    process.env.NEXORA_AGENT_SHARED_SECRET = TENANT_SECRET;
+    ({ signTenantToken } = await import('../../control/tenant-auth.js'));
     ({ MCP_TOOL_DEFINITIONS, createMcpServerInstance } = await import('../../mcp/server.js'));
     createMcpServerInstance();
   });
@@ -351,11 +353,15 @@ describe('MCP agent-to-agent messaging tools', () => {
     const send = registeredTools.find((tool) => tool.name === 'agent_message_send');
     expect(send).toBeTruthy();
     const key = 'mcp-agent-message-123';
+    const tenantToken = signTenantToken({ tenantId: 'tenant-mcp-agent', operatorId: 'mcp-operator' });
     await send.handler({
       senderAgentId: 'planner_agent',
       recipientAgentId: 'research_agent',
       payload: { objective: 'collect evidence' },
-    }, { requestInfo: { headers: { 'idempotency-key': key } } });
+    }, { requestInfo: { headers: {
+      'idempotency-key': key,
+      'x-nexora-tenant-token': tenantToken,
+    } } });
     expect(invokeControlTool).toHaveBeenCalledWith(expect.objectContaining({
       toolName: 'agent.message_send',
       idempotencyKey: key,
