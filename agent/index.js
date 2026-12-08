@@ -16,7 +16,7 @@ import { generateProposal } from '../integrations/proposal-generation.js';
 import { webSearch } from '../integrations/web-search.js';
 import { buildOutreachDraft } from '../integrations/outreach-prep.js';
 import { hasCompletionEvidence } from './completion-evidence.js';
-import { runObjective, buildObjectivePlanFromProposal } from '../orchestration/objective-engine.js';
+import { runObjective, buildObjectivePlanFromProposal, listDefaultSpecialists } from '../orchestration/objective-engine.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -772,6 +772,9 @@ export async function executeAction(action, context = {}) {
       proposals.markReady(saved.id);
       opportunities.updateOpportunity(args.opportunityId, { status: 'AWAITING_APPROVAL' });
       return { success: true, proposalId: saved.id, status: 'AWAITING_APPROVAL' };
+    }
+    case 'supervisor_get_capabilities': {
+      return { ok: true, specialists: listDefaultSpecialists() };
     }
     case 'supervisor_execute_objective': {
       if (context.humanApproved !== true) throw new Error('Supervisor objective execution requires an explicit human approval');
