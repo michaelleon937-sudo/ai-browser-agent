@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import http from 'node:http';
+import { MCP_TOOL_DEFINITIONS } from '../../mcp/tools.js';
 
 const invokeControlTool = vi.fn(async ({ toolName, args, idempotencyKey, source }) => ({
   ok: true,
