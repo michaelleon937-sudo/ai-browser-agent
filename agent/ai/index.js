@@ -497,13 +497,13 @@ export const ACTION_TOOLS = [
   {
     type: 'function',
     name: 'supervisor_get_capabilities',
-    description: 'Read-only discovery of the actual registered specialist catalog, allowed tool names, argument requirements and examples, safety constraints, concurrency limits and per-tool approval requirements. Call this before composing a supervisor plan; never invent tool names or arguments.',
+    description: 'Read-only discovery of the actual registered specialist catalog, allowed tool names, concurrency limits and per-tool approval requirements. Call this before composing a supervisor plan; never invent tool names.',
     parameters: { type: 'object', properties: {}, required: [] },
   },
   {
     type: 'function',
     name: 'supervisor_execute_objective',
-    description: 'Use supervisor_get_capabilities to discover registered specialist ids, tool names, argument requirements, examples and safety constraints, then execute an explicit dependency-aware objective plan using only those tools and valid arguments. This action ALWAYS pauses for human approval before execution. Repository changes must use repair/* branches, CI runs require approval, pull requests are draft-only, and production deploy/merge/payment/email-send actions are forbidden.',
+    description: 'Use supervisor_get_capabilities to discover registered specialist ids and tool names, then execute an explicit dependency-aware objective plan using only those tools. This action ALWAYS pauses for human approval before execution. Repository changes must use repair/* branches, CI runs require approval, pull requests are draft-only, and production deploy/merge/payment/email-send actions are forbidden.',
     parameters: {
       type: 'object',
       properties: {
@@ -555,9 +555,9 @@ const SENSITIVE_TOOLS = new Set([
   'request_human_approval',
   'supervisor_execute_objective',
 ]);
-const HIGH_IMPACT_ACTION = /\\b(?:send|submit|publish|post|share|buy|purchase|checkout|pay|payment|transfer|delete|remove|cancel|confirm|book|reserve|place order|invite|approve|merge|deploy)\\b/i;
-const HIGH_IMPACT_PAGE = /\\b(?:checkout|payment|billing|bank transfer|money transfer|delete account|cancel subscription)\\b/i;
-const PAGE_MUTATION = /\\bfetch\\s*\\(|\\bXMLHttpRequest\\b|\\bsendBeacon\\s*\\(|\\.click\\s*\\(|\\.submit\\s*\\(|\\.requestSubmit\\s*\\(|dispatchEvent\\s*\\(/i;
+const HIGH_IMPACT_ACTION = /\b(?:send|submit|publish|post|share|buy|purchase|checkout|pay|payment|transfer|delete|remove|cancel|confirm|book|reserve|place order|invite|approve|merge|deploy)\b/i;
+const HIGH_IMPACT_PAGE = /\b(?:checkout|payment|billing|bank transfer|money transfer|delete account|cancel subscription)\b/i;
+const PAGE_MUTATION = /\bfetch\s*\(|\bXMLHttpRequest\b|\bsendBeacon\s*\(|\.click\s*\(|\.submit\s*\(|\.requestSubmit\s*\(|dispatchEvent\s*\(/i;
 
 export function isSensitive(tool, args = {}, observation = null) {
   if (tool === 'supervisor_execute_objective') return true;
@@ -576,10 +576,13 @@ export function isSensitive(tool, args = {}, observation = null) {
   const pageText = [observation?.url, observation?.title].filter(Boolean).join(' ');
 
   if (tool === 'browser_click') {
-    // A blind click cannot be classified safely; require a fresh snapshot first
-    // or an explicit human approval.
     if (!observation) return true;
-    return HIGH_IMPACT_ACTION.test(targetText) || HIGH_IMPACT_PAGE.test(pageText);
+    if (HIGH_IMPACT_ACTION.test(targetText) || HIGH_IMPACT_PAGE.test(pageText)) return true;
+    // CSS selectors cannot be mapped reliably to snapshot refs. If the page
+    // contains a high-impact control, require approval for selector-based clicks.
+    if (!/^e\d+$/.test(target) && elements.some((element) =>
+      HIGH_IMPACT_ACTION.test([element?.name, element?.role, element?.type].filter(Boolean).join(' ')))) return true;
+    return false;
   }
 
   if (tool === 'browser_press' && /^(Enter|NumpadEnter|Space)$/i.test(String(args?.key || ''))) {
