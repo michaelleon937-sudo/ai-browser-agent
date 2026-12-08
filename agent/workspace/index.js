@@ -314,11 +314,53 @@ export async function runWorkspaceCheck({ check, file } = {}, { execFileImpl = e
 
   if (name === 'syntax') {
     const { target, relative } = resolveWorkspacePath(file);
-    if (!/\.(?:js|mjs|cjs)$/i.test(target)) throw new Error('Syntax checks accept only .js, .mjs or .cjs files');
-    const result = await runProcess(process.execPath, ['--check', target], {
-      cwd: root, env, timeoutMs, execFileImpl,
-    });
-    return { ...result, check: name, file: relative, execution: { shell: false, tenantScoped: true, codeExecuted: false } };
+    const extension = path.extname(target).toLowerCase();
+    if (!['.js', '.mjs', '.cjs'].includes(extension)) {
+      throw new Error('Syntax checks accept only .js, .mjs or .cjs files');
+    }
+
+    // Node's --check on an ambiguous .js path can report success without
+    // parsing the file. Copy it to an explicit module extension so the parser
+    // mode is deterministic and matches the nearest package.json type.
+    let moduleType = extension === '.mjs' ? 'module' : 'commonjs';
+    if (extension === '.js') {
+      let directory = path.dirname(target);
+      while (isInside(root, directory)) {
+        const packagePath = path.join(directory, 'package.json');
+        try {
+          const packageStat = fs.lstatSync(packagePath);
+          if (packageStat.isSymbolicLink() || !packageStat.isFile()) {
+            throw new Error('Workspace package.json must be a regular file');
+          }
+          const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+          moduleType = packageJson.type === 'module' ? 'module' : 'commonjs';
+          break;
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
+        if (directory === root) break;
+        directory = path.dirname(directory);
+      }
+    }
+
+    const checkExtension = moduleType === 'module' ? '.mjs' : '.cjs';
+    const checkPath = path.join(root, '.tmp', 'syntax-' + randomUUID() + checkExtension);
+    try {
+      fs.writeFileSync(checkPath, fs.readFileSync(target), { flag: 'wx', mode: 0o600 });
+      const result = await runProcess(process.execPath, ['--check', checkPath], {
+        cwd: root, env, timeoutMs, execFileImpl,
+      });
+      return {
+        ...result,
+        stdout: result.stdout.replaceAll(checkPath, target),
+        stderr: result.stderr.replaceAll(checkPath, target),
+        check: name,
+        file: relative,
+        execution: { shell: false, tenantScoped: true, codeExecuted: false },
+      };
+    } finally {
+      try { fs.unlinkSync(checkPath); } catch {}
+    }
   }
 
   if (name === 'git-diff') {

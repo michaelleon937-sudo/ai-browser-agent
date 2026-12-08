@@ -96,6 +96,20 @@ describe('tenant engineering workspace', () => {
       .rejects.toThrow(/Unsupported workspace check/);
   });
 
+  it('uses the nearest package.json module type when checking .js files', async () => {
+    const tenantId = 'workspace-module-syntax-check';
+    tenantRoot(tenantId);
+    withTenant(tenantId, () => {
+      writeWorkspaceFile({ path: 'package.json', content: JSON.stringify({ type: 'module' }) });
+      writeWorkspaceFile({ path: 'src/valid.js', content: 'export const ok = true;\n' });
+    });
+    const valid = await withTenant(tenantId, () => runWorkspaceCheck({ check: 'syntax', file: 'src/valid.js' }));
+    expect(valid.status).toBe('PASSED');
+    withTenant(tenantId, () => writeWorkspaceFile({ path: 'src/invalid.js', content: 'export const = ;\n' }));
+    const invalid = await withTenant(tenantId, () => runWorkspaceCheck({ check: 'syntax', file: 'src/invalid.js' }));
+    expect(invalid.status).toBe('FAILED');
+  });
+
   it('blocks test suites unless the Docker sandbox is explicitly enabled', async () => {
     const tenantId = 'workspace-docker-disabled';
     tenantRoot(tenantId);
