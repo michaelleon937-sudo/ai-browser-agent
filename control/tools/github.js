@@ -189,6 +189,7 @@ export async function getTestResults(args = {}) {
     conclusion: run.conclusion,
     htmlUrl: run.html_url,
     headBranch: run.head_branch,
+    headSha: run.head_sha,
     event: run.event,
     createdAt: run.created_at,
   };

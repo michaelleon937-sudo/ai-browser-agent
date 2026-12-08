@@ -112,6 +112,7 @@ export async function invokeControlTool(opts = {}) {
     };
   }
 
+  let idempotencyStarted = false;
   try {
     const preflight = evaluatePolicy({ toolName, args });
     if (!preflight.allow) {
@@ -186,13 +187,15 @@ export async function invokeControlTool(opts = {}) {
           body: { ok: true, replayed: true, tool: toolName, requestId, result: parsed.result },
         };
       }
-      beginIdempotency({
+      const started = beginIdempotency({
         idempotencyKey,
         operatorId,
         toolName,
         requestHash: hashRequest(toolName, args),
         tenantId,
       });
+      if (!started) throw new Error('Failed to create the idempotency record');
+      idempotencyStarted = true;
     }
 
     const result = await runTool(toolName, args, { operatorId, requestId, source, tenantId });
@@ -217,8 +220,20 @@ export async function invokeControlTool(opts = {}) {
       body: { ok: true, tool: toolName, requestId, result },
     };
   } catch (err) {
-    if (isMutatingTool(toolName) && idempotencyKey && lookupIdempotency(idempotencyKey, tenantId)) {
-      completeIdempotency(idempotencyKey, { status: 'failed', result: { error: err.message } }, tenantId);
+    if (isMutatingTool(toolName) && idempotencyKey && idempotencyStarted) {
+      try {
+        const existing = lookupIdempotency(idempotencyKey, tenantId);
+        const currentHash = hashRequest(toolName, args);
+        const legacyHash = legacyHashRequest(toolName, args);
+        if (existing?.status === 'started'
+          && existing.tool_name === toolName
+          && (existing.request_hash === currentHash || existing.request_hash === legacyHash)) {
+          completeIdempotency(idempotencyKey, { status: 'failed', result: { error: err.message } }, tenantId);
+        }
+      } catch {
+        // Preserve the original failure. An unresolved idempotency row remains
+        // fail-closed as "started" and cannot be replayed as a success.
+      }
     }
     const status = err.status || 500;
     recordAudit({

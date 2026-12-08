@@ -232,7 +232,7 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
         }
         if (['browser_navigate', 'browser_snapshot'].includes(action.tool)) {
           state.pendingObservation = observation?.elements ? observation : null;
-        } else if (['browser_click', 'browser_type', 'browser_fill', 'browser_select_option', 'browser_press', 'browser_upload_file', 'browser_drag', 'browser_evaluate'].includes(action.tool)) {
+        } else if (['browser_click', 'browser_hover', 'browser_type', 'browser_fill', 'browser_select_option', 'browser_press', 'browser_upload_file', 'browser_drag', 'browser_evaluate'].includes(action.tool)) {
           // Element refs are invalidated after DOM-mutating browser actions.
           // A fresh snapshot is required before the next unapproved click.
           state.pendingObservation = null;

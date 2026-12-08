@@ -557,7 +557,7 @@ const SENSITIVE_TOOLS = new Set([
 ]);
 const HIGH_IMPACT_ACTION = /\b(?:send|submit|publish|post|share|buy|purchase|checkout|pay|payment|transfer|delete|remove|cancel|confirm|book|reserve|place order|invite|approve|merge|deploy)\b/i;
 const HIGH_IMPACT_PAGE = /\b(?:checkout|payment|billing|bank transfer|money transfer|delete account|cancel subscription)\b/i;
-const PAGE_MUTATION = /\bfetch\s*\(|\bXMLHttpRequest\b|\bsendBeacon\s*\(|\.click\s*\(|\.submit\s*\(|\.requestSubmit\s*\(|dispatchEvent\s*\(/i;
+const PAGE_MUTATION = /\b(?:fetch|XMLHttpRequest|sendBeacon|dispatchEvent|click|submit|requestSubmit)\b/i;
 
 export function isSensitive(tool, args = {}, observation = null) {
   if (tool === 'supervisor_execute_objective') return true;
@@ -589,6 +589,17 @@ export function isSensitive(tool, args = {}, observation = null) {
     return !observation
       || HIGH_IMPACT_PAGE.test(pageText)
       || elements.some((element) => HIGH_IMPACT_ACTION.test([element?.name, element?.role, element?.type].filter(Boolean).join(' ')));
+  }
+
+  if (tool === 'browser_drag') {
+    const targets = [args?.startTarget, args?.endTarget].map((value) => String(value || '').trim()).filter(Boolean);
+    const selectedTargets = elements.filter((element) => targets.includes(element?.ref));
+    const dragText = [...targets, ...selectedTargets.flatMap((element) => [element?.name, element?.role, element?.type])]
+      .filter(Boolean).join(' ');
+    if (!observation || HIGH_IMPACT_PAGE.test(pageText) || HIGH_IMPACT_ACTION.test(dragText)) return true;
+    if (targets.some((target) => !/^e\d+$/.test(target)) && elements.some((element) =>
+      HIGH_IMPACT_ACTION.test([element?.name, element?.role, element?.type].filter(Boolean).join(' ')))) return true;
+    return false;
   }
 
   if (tool === 'browser_evaluate') {

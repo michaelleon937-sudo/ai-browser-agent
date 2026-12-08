@@ -153,6 +153,16 @@ describe('agent/ai', () => {
     expect(isSensitive('browser_evaluate', { fn: 'document.title' })).toBe(false);
   });
 
+  it('requires approval for risky drag targets and obfuscated page mutation calls', () => {
+    config.agent.humanApprovalRequired = true;
+    const observation = { url: 'https://example.com/files', title: 'Files', elements: [
+      { ref: 'e1', tag: 'div', role: 'listitem', name: 'Report' },
+      { ref: 'e2', tag: 'button', role: 'button', name: 'Delete' },
+    ] };
+    expect(isSensitive('browser_drag', { startTarget: 'e1', endTarget: 'e2' }, observation)).toBe(true);
+    expect(isSensitive('browser_evaluate', { fn: "window['fetch']('/api/delete')" })).toBe(true);
+  });
+
   it('keeps browser action approval gates configurable while always gating supervisor objectives', () => {
     config.agent.humanApprovalRequired = false;
     expect(isSensitive('browser_click', { target: 'e1' })).toBe(false);

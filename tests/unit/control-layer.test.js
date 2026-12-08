@@ -1,5 +1,5 @@
 // tests/unit/control-layer.test.js
-import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,7 +9,7 @@ import { sanitizeForAudit } from '../../control/audit.js';
 import { canRetry, incrementAttempt, getOrCreateSession } from '../../control/repair.js';
 
 let migrate, closeDb, tasks, runs, operatorAuditLog, controlIdempotency;
-let hashRequest;
+let hashRequest, invokeControlTool;
 let createControlRouter;
 let tmpDbPath;
 let app;
@@ -49,6 +49,7 @@ beforeAll(async () => {
   process.env.MAX_REPAIR_ATTEMPTS = '3';
   ({ migrate, closeDb, tasks, runs, operatorAuditLog, controlIdempotency } = await import('../../database/index.js'));
   ({ hashRequest } = await import('../../control/idempotency.js'));
+  ({ invokeControlTool } = await import('../../control/invoke.js'));
   migrate();
   ({ createControlRouter } = await import('../../control/index.js'));
   ({ signTenantToken } = await import('../../control/tenant-auth.js'));
@@ -204,6 +205,34 @@ describe('forbidden and idempotency', () => {
     expect(res.status).toBe(409);
     expect(res.json.ok).toBe(false);
     expect(res.json.code).toBe('IDEMPOTENCY_IN_PROGRESS');
+  });
+
+  it('does not mark another request failed when a duplicate-key insert races', async () => {
+    const key = `race-${Date.now()}`;
+    const body = { name: 'concurrent request', goal: 'noop' };
+    const existing = controlIdempotency.create({
+      idempotencyKey: key, operatorId: 'control-operator', toolName: 'agent.create_task',
+      requestHash: hashRequest('agent.create_task', body), status: 'started',
+      result: null, tenantId: 'legacy',
+    });
+    const getSpy = vi.spyOn(controlIdempotency, 'getByKey')
+      .mockReturnValueOnce(null)
+      .mockReturnValue(existing);
+    const createSpy = vi.spyOn(controlIdempotency, 'create')
+      .mockImplementation(() => { throw new Error('UNIQUE constraint failed: control_idempotency.idempotency_key'); });
+    const updateSpy = vi.spyOn(controlIdempotency, 'update');
+    try {
+      const result = await invokeControlTool({
+        toolName: 'agent.create_task', args: body, operatorId: 'control-operator',
+        idempotencyKey: key, tenantId: 'legacy',
+      });
+      expect(result.ok).toBe(false);
+      expect(updateSpy).not.toHaveBeenCalled();
+    } finally {
+      getSpy.mockRestore();
+      createSpy.mockRestore();
+      updateSpy.mockRestore();
+    }
   });
 
   it('the same key from two tenants does not replay across tenants', async () => {
