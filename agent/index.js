@@ -16,6 +16,13 @@ import { generateProposal } from '../integrations/proposal-generation.js';
 import { webSearch } from '../integrations/web-search.js';
 import { buildOutreachDraft } from '../integrations/outreach-prep.js';
 import { hasCompletionEvidence } from './completion-evidence.js';
+import {
+  listWorkspaceFiles,
+  readWorkspaceFile,
+  writeWorkspaceFile,
+  searchWorkspaceFiles,
+  runWorkspaceCheck,
+} from './workspace/index.js';
 import { randomUUID } from 'node:crypto';
 import { currentTenantId, withTenant, withTask } from '../browser/tenant-context.js';
 import { buildSupervisorObjectiveInput } from '../orchestration/supervisor-approval.js';
@@ -732,6 +739,11 @@ export async function executeAction(action, context = {}) {
     case 'browser_wait_for': return browser.waitFor(args.target, args);
     case 'browser_wait_for_text': return browser.waitForText(args.text, args);
     case 'browser_wait_ms': return browser.waitMs(args.ms);
+    case 'workspace_list_files': return listWorkspaceFiles(args);
+    case 'workspace_read_file': return readWorkspaceFile(args);
+    case 'workspace_write_file': return writeWorkspaceFile(args);
+    case 'workspace_search': return searchWorkspaceFiles(args);
+    case 'workspace_run_check': return runWorkspaceCheck(args);
     case 'request_human_approval': return { approved: true, note: 'approval already granted in outer loop' };
     case 'web_search': {
       return await webSearch({ query: args.query, maxResults: args.maxResults });

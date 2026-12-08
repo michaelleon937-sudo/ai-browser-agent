@@ -45,6 +45,11 @@ const KNOWN_TOOLS = new Set([
   'prepare_outreach',
   'supervisor_get_capabilities',
   'supervisor_execute_objective',
+  'workspace_list_files',
+  'workspace_read_file',
+  'workspace_write_file',
+  'workspace_search',
+  'workspace_run_check',
 ]);
 
 export function isKnownTool(name) {
@@ -537,6 +542,70 @@ export const ACTION_TOOLS = [
       required: ['objective'],
     },
   },
+  {
+    type: 'function',
+    name: 'workspace_list_files',
+    description: 'List files in the current tenant private engineering workspace. Secrets, symlinks, dependency folders and build outputs are excluded.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Relative directory path; defaults to the workspace root.' },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+        depth: { type: 'integer', minimum: 1, maximum: 6 },
+      },
+    },
+  },
+  {
+    type: 'function',
+    name: 'workspace_read_file',
+    description: 'Read a text file from the current tenant workspace. Absolute paths, traversal, secrets, symlinks and oversized files are rejected.',
+    parameters: {
+      type: 'object',
+      properties: { path: { type: 'string', maxLength: 512 } },
+      required: ['path'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'workspace_write_file',
+    description: 'Create or replace a file in the current tenant workspace. Requires explicit human approval; paths are tenant-scoped and files are size-limited.',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', maxLength: 512 },
+        content: { type: 'string', maxLength: 262144 },
+      },
+      required: ['path', 'content'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'workspace_search',
+    description: 'Search text files in the current tenant workspace. Secret files, symlinks, dependencies and build outputs are excluded.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', minLength: 1, maxLength: 200 },
+        path: { type: 'string', maxLength: 512 },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    type: 'function',
+    name: 'workspace_run_check',
+    description: 'Run a bounded workspace check: syntax, git-diff, unit, integration or full. Requires human approval. Test suites run only in an explicitly enabled Docker sandbox with --network=none, read-only container root, dropped capabilities and a preloaded image; arbitrary shell commands are not accepted.',
+    parameters: {
+      type: 'object',
+      properties: {
+        check: { type: 'string', enum: ['syntax', 'git-diff', 'unit', 'integration', 'full'] },
+        file: { type: 'string', maxLength: 512, description: 'Required only for syntax checks.' },
+      },
+      required: ['check'],
+    },
+  }
+
 ];
 
 export function getProvider() {
@@ -571,6 +640,8 @@ const SENSITIVE_TOOLS = new Set([
   'browser_evaluate',
   'request_human_approval',
   'supervisor_execute_objective',
+  'workspace_write_file',
+  'workspace_run_check',
 ]);
 const HIGH_IMPACT_ACTION = /\b(?:send|submit|publish|post|share|buy|purchase|checkout|pay|payment|transfer|delete|remove|cancel|confirm|book|reserve|place order|invite|approve|merge|deploy|save|update|apply|upload|create|add|subscribe|unsubscribe)\b/i;
 const HIGH_IMPACT_PAGE = /\b(?:checkout|payment|payment method|payment details|card number|credit card|debit card|pay now|billing|invoice|bank|wallet|subscription|money transfer|delete account|cancel subscription|place order)\b/i;
