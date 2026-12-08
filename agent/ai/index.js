@@ -43,6 +43,8 @@ const KNOWN_TOOLS = new Set([
   'generate_proposal',
   'save_proposal',
   'prepare_outreach',
+  'supervisor_get_capabilities',
+  'supervisor_execute_objective',
 ]);
 
 export function isKnownTool(name) {
@@ -490,6 +492,51 @@ export const ACTION_TOOLS = [
       required: ['opportunityId', 'proposalId'],
     },
   },
+
+
+  {
+    type: 'function',
+    name: 'supervisor_get_capabilities',
+    description: 'Read-only discovery of the actual registered specialist catalog, allowed tool names, concurrency limits and per-tool approval requirements. Call this before composing a supervisor plan; never invent tool names.',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    type: 'function',
+    name: 'supervisor_execute_objective',
+    description: 'Use supervisor_get_capabilities to discover registered specialist ids, tools and argument contracts, then execute an explicit dependency-aware plan. This action requires human approval. A single objective approval does NOT approve every specialist action: gated steps pause independently. Resume the same task with resume=true and explicitly list only the step IDs the human approved in approvedStepIds. Repository changes must use repair/* branches, pull requests are draft-only, and production deploy/merge/payment/email-send actions are forbidden.',
+    parameters: {
+      type: 'object',
+      properties: {
+        objective: { type: 'string', description: 'The concrete outcome the plan must deliver.' },
+        plan: {
+          type: 'object',
+          description: 'Proposed plan. Include steps with unique id, registered tool name, args object, and dependsOn array of step ids.',
+          properties: {
+            steps: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  tool: { type: 'string' },
+                  args: { type: 'object' },
+                  dependsOn: { type: 'array', items: { type: 'string' } },
+                },
+                required: ['id', 'tool'],
+              },
+            },
+          },
+          required: ['steps'],
+        },
+        maxSteps: { type: 'number', description: 'Optional bounded maximum number of objective steps.' },
+        maxConcurrency: { type: 'number', description: 'Optional bounded parallelism.' },
+        maxRetries: { type: 'number', description: 'Optional bounded retry count.' },
+        approvedStepIds: { type: 'array', items: { type: 'string' }, description: 'Only for resume=true, and only step IDs explicitly approved by a human. Never populate automatically.' },
+        resume: { type: 'boolean', description: 'Resume the same durable objective task after an approval pause; requires the existing task context and omits a new plan.' },
+      },
+      required: ['objective'],
+    },
+  },
 ];
 
 export function getProvider() {
@@ -519,20 +566,55 @@ export function getProvider() {
 }
 
 const SENSITIVE_TOOLS = new Set([
-  'browser_type',
-  'browser_fill',
-  'browser_press',
   'browser_upload_file',
+  'browser_drag',
+  'browser_evaluate',
   'request_human_approval',
+  'supervisor_execute_objective',
 ]);
+const HIGH_IMPACT_ACTION = /\b(?:send|submit|publish|post|share|buy|purchase|checkout|pay|payment|transfer|delete|remove|cancel|confirm|book|reserve|place order|invite|approve|merge|deploy|save|update|apply|upload|create|add|subscribe|unsubscribe)\b/i;
+const HIGH_IMPACT_PAGE = /\b(?:checkout|payment|payment method|payment details|card number|credit card|debit card|pay now|billing|invoice|bank|wallet|subscription|money transfer|delete account|cancel subscription|place order)\b/i;
 
-export function isSensitive(tool, args = {}) {
-  if (!config.agent?.humanApprovalRequired) return false;
-  if (tool === 'request_human_approval') return true;
+export function isSensitive(tool, args = {}, observation = null) {
+  // Hard safety boundaries remain active even when optional approvals are disabled.
+  if (SENSITIVE_TOOLS.has(tool)) return true;
+
+  const elements = Array.isArray(observation?.elements) ? observation.elements : [];
+  const target = String(args?.target || '').trim();
+  const selected = elements.find((element) => element?.ref === target);
+  const elementText = elements.flatMap((element) => [element?.name, element?.role, element?.type, element?.ariaLabel, element?.text, element?.label, element?.value, element?.placeholder]).filter(Boolean).join(' ');
+  const targetText = [target, selected?.name, selected?.role, selected?.type, selected?.ariaLabel, selected?.text, selected?.label, selected?.value, selected?.placeholder].filter(Boolean).join(' ');
+  const pageText = [observation?.url, observation?.title, observation?.visibleText, observation?.textPreview, elementText]
+    .filter(Boolean).join(' ');
+
   if (tool === 'browser_type' || tool === 'browser_fill') {
-    const text = String(args?.text || args?.value || '').toLowerCase();
-    if (/password|credit.?card|ssn|cvv|card.?number/.test(text)) return true;
+    const text = String(args?.text || args?.value || '');
+    const digits = text.replace(/\D/g, '');
+    if (/password|credit.?card|ssn|cvv|card.?number|security code|expiration/i.test(targetText)
+      || /password|credit.?card|ssn|cvv|card.?number|social security/i.test(text)
+      || /\b\d{3}-?\d{2}-?\d{4}\b/.test(text)
+      || (digits.length >= 13 && digits.length <= 19)
+      || HIGH_IMPACT_PAGE.test(pageText)) return true;
   }
-  if (tool === 'browser_upload_file' && (args?.paths || []).length > 0) return true;
+
+  if (tool === 'browser_select_option') {
+    const optionText = [targetText, args?.value].filter(Boolean).join(' ');
+    if (HIGH_IMPACT_ACTION.test(optionText) || HIGH_IMPACT_PAGE.test(pageText)) return true;
+  }
+
+  if (tool === 'browser_click') {
+    if (!observation) return true;
+    if (HIGH_IMPACT_ACTION.test(targetText) || HIGH_IMPACT_PAGE.test(pageText)) return true;
+    if (!/^e\d+$/.test(target) && elements.some((element) =>
+      HIGH_IMPACT_ACTION.test([element?.name, element?.role, element?.type, element?.ariaLabel, element?.text, element?.label, element?.value, element?.placeholder].filter(Boolean).join(' ')))) return true;
+    return false;
+  }
+
+  if (tool === 'browser_press' && /\b(?:Enter|NumpadEnter|Space|Return)\b/i.test(String(args?.key || ''))) {
+    return !observation
+      || HIGH_IMPACT_PAGE.test(pageText)
+      || elements.some((element) => HIGH_IMPACT_ACTION.test([element?.name, element?.role, element?.type].filter(Boolean).join(' ')));
+  }
+
   return false;
 }

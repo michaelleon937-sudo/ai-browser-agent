@@ -147,7 +147,14 @@ export async function executeCapabilityStep(step, context, executors = {}) {
     return { ok: true, capability: name, followUpSuggested: true };
   }
   if (name === CAPABILITIES.RESEARCH || name === CAPABILITIES.BROWSER) {
-    return { ok: true, capability: name, deferred: true, note: 'requires external tool invocation via control layer' };
+    return {
+      ok: false,
+      capability: name,
+      deferred: true,
+      blocked: true,
+      requiresHumanApproval: true,
+      note: `No executor is configured for the ${name} capability; the journey cannot claim completion.`,
+    };
   }
   return { ok: true, capability: name, note: 'no-op' };
 }
@@ -186,6 +193,38 @@ export async function boundedRepair({ websiteProject, maxAttempts } = {}) {
  * @param {object} input - { subject, body, goal, approved }
  * @param {object} options - { executors, maxRepairAttempts, autoApprove }
  */
+function stoppedJourneyResult({ journeyId, classification, extracted, plan, stepResults, audit, reason, repair = null }) {
+  const state = SUPERVISOR_STATES.STOPPED;
+  const nextAction = recommendNextAction({
+    classification: classification.classification,
+    requestedService: extracted.requestedService,
+    unresolvedQuestions: extracted.explicitQuestions || [],
+  });
+  auditPush(audit, 'journey.stopped', { reason });
+  return {
+    ok: false,
+    journeyId,
+    state,
+    classification,
+    plan,
+    stepResults,
+    repair,
+    failure: { reason },
+    requiresHumanApproval: true,
+    externalSideEffect: false,
+    deliveryPrepared: false,
+    sent: false,
+    nextAction,
+    lifecycle: { current: LIFECYCLE_STATES.REVISION, path: plan.lifecyclePath },
+    audit,
+    memoryUpdate: {
+      key: 'last_journey',
+      value: { journeyId, state, classification: classification.classification, reason },
+      confidence: 'CONFIRMED_BY_SYSTEM',
+    },
+  };
+}
+
 export async function runAutonomousJourney(input = {}, options = {}) {
   if (input.objectiveDriven === true || input.objective) return runObjective(input, options);
   const audit = [];
@@ -230,17 +269,25 @@ export async function runAutonomousJourney(input = {}, options = {}) {
   state = SUPERVISOR_STATES.EXECUTING;
   for (const step of plan.steps) {
     const result = await executeCapabilityStep(step, context, options.executors || {});
-    step.status = result.ok ? 'success' : 'failed';
+    const stepSucceeded = result?.ok === true && !result?.deferred && !result?.blocked;
+    step.status = result?.deferred ? 'deferred' : (stepSucceeded ? 'success' : 'failed');
     stepResults.push({ ...step, result });
     auditPush(audit, 'capability.executed', {
       capability: step.capability,
-      ok: result.ok,
+      ok: stepSucceeded,
+      deferred: Boolean(result?.deferred),
     });
-    if (result.project && step.capability === CAPABILITIES.WEBSITE) {
+    if (result?.project && step.capability === CAPABILITIES.WEBSITE) {
       context.websiteProject = result.project;
     }
-    if (result.project && step.capability === CAPABILITIES.CREATIVE) {
+    if (result?.project && step.capability === CAPABILITIES.CREATIVE) {
       context.creativeProject = result.project;
+    }
+    if (step.capability !== CAPABILITIES.QA && !stepSucceeded) {
+      return stoppedJourneyResult({
+        journeyId, classification, extracted, plan, stepResults, audit,
+        reason: result?.note || result?.error || `Capability ${step.capability} did not complete.`,
+      });
     }
   }
 
@@ -250,11 +297,18 @@ export async function runAutonomousJourney(input = {}, options = {}) {
   if (!qaResult && context.websiteProject) {
     qaResult = await executeCapabilityStep({ capability: CAPABILITIES.QA }, context, options.executors || {});
   }
-  auditPush(audit, 'journey.qa', { passed: qaResult?.ok ?? qaResult?.qa?.passed ?? true });
+  const qaPassed = qaResult?.ok === true && qaResult?.qa?.passed !== false;
+  auditPush(audit, 'journey.qa', { passed: qaPassed });
 
-  // Bounded repair if QA failed on website
   let repairOutcome = null;
-  if (context.websiteProject && qaResult && (qaResult.ok === false || qaResult.qa?.passed === false)) {
+  if (!qaPassed) {
+    if (!context.websiteProject) {
+      return stoppedJourneyResult({
+        journeyId, classification, extracted, plan, stepResults, audit,
+        reason: 'Quality assurance failed or returned no verifiable result, and no supported automatic repair path is available.',
+      });
+    }
+
     state = SUPERVISOR_STATES.REPAIRING;
     repairOutcome = await boundedRepair({
       websiteProject: context.websiteProject,
@@ -266,32 +320,17 @@ export async function runAutonomousJourney(input = {}, options = {}) {
       stopped: repairOutcome.stopped,
       escalate: repairOutcome.escalate || false,
     });
-    if (repairOutcome.stopped && !repairOutcome.ok) {
-      state = SUPERVISOR_STATES.STOPPED;
-      const nextAction = recommendNextAction({
-        classification: classification.classification,
-        requestedService: extracted.requestedService,
-        unresolvedQuestions: extracted.explicitQuestions || [],
-      });
-      return {
-        ok: false,
-        journeyId,
-        state,
-        classification,
-        plan,
-        stepResults,
+    if (!repairOutcome.ok) {
+      return stoppedJourneyResult({
+        journeyId, classification, extracted, plan, stepResults, audit,
+        reason: repairOutcome.reason || 'Bounded website repair did not pass QA.',
         repair: repairOutcome,
-        requiresHumanApproval: true,
-        externalSideEffect: false,
-        nextAction,
-        lifecycle: { current: LIFECYCLE_STATES.REVISION, path: plan.lifecyclePath },
-        audit,
-        memoryUpdate: {
-          key: 'last_journey',
-          value: { journeyId, state, classification: classification.classification },
-          confidence: 'CONFIRMED_BY_SYSTEM',
-        },
-      };
+      });
+    }
+    const qaStep = stepResults.find((s) => s.capability === CAPABILITIES.QA);
+    if (qaStep) {
+      qaStep.status = 'success';
+      qaStep.result = { ...qaStep.result, ok: true, qa: repairOutcome.qa, repaired: repairOutcome.repaired };
     }
   }
 

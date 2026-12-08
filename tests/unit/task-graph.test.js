@@ -42,18 +42,25 @@ describe('bounded task graph scheduler', () => {
     expect(result.tasks.find((task) => task.id === 'b').status).toBe('blocked');
   });
 
-  it('retries only explicitly retryable errors within the configured bound', async () => {
+  it('retries only explicitly retryable errors with bounded exponential backoff', async () => {
     let calls = 0;
+    const attemptTimes = [];
     const result = await runTaskGraph({
-      tasks: [{ id: 'a' }], maxRetries: 2,
+      tasks: [{ id: 'a' }],
+      maxRetries: 2,
+      retryBaseDelayMs: 20,
+      retryMaxDelayMs: 100,
       execute: async () => {
         calls++;
+        attemptTimes.push(Date.now());
         if (calls < 3) { const error = new Error('temporary'); error.retryable = true; throw error; }
         return { ok: true };
       },
     });
     expect(calls).toBe(3);
     expect(result.counts.success).toBe(1);
+    expect(attemptTimes[1] - attemptTimes[0]).toBeGreaterThanOrEqual(15);
+    expect(attemptTimes[2] - attemptTimes[1]).toBeGreaterThanOrEqual(30);
   });
 
   it('records resumable checkpoint snapshots after every state change', async () => {
