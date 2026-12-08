@@ -323,6 +323,8 @@ describe('agent-to-agent messaging through Control', () => {
     expect(replay.status).toBe(200);
     expect(replay.json.replayed).toBe(true);
     expect(replay.json.result.message.id).toBe(messageId);
-    expect(agentMessages.listInbox({ agentId: 'worker_agent' })).toHaveLength(1);
+    const inbox = agentMessages.listInbox({ agentId: 'worker_agent' });
+    expect(inbox.some((item) => item.id === messageId)).toBe(true);
+    expect(getDb().prepare('SELECT COUNT(*) AS count FROM agent_messages WHERE idempotency_key = ?').get(key).count).toBe(1);
   });
 });
