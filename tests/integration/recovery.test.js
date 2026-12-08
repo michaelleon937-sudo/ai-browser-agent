@@ -48,14 +48,14 @@ describe('failure recovery (integration)', () => {
   }, 30_000);
 
   it('logs the failure to the errors table for observability', async () => {
-    await runAgent({ goal: 'force failure of the browser action' });
+    await runWithTestApprovals('force failure of the browser action');
     const recent = errors.listRecent({ limit: 5 });
     expect(recent.length).toBeGreaterThan(0);
   }, 30_000);
 
   it('does not exceed AGENT_MAX_RETRIES_TOTAL across a run', async () => {
     process.env.AGENT_MAX_RETRIES_TOTAL = '3';
-    const result = await runAgent({ goal: 'force failure of the browser action' });
+    const result = await runWithTestApprovals('force failure of the browser action');
     expect(result.status).toBe('failed');
   }, 30_000);
 });
