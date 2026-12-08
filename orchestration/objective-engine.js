@@ -500,10 +500,12 @@ async function runObjectiveInternal(input = {}, options = {}) {
     issues: qualityTask?.result?.issues || [],
   };
   const status = requiresHumanApproval ? 'AWAITING_APPROVAL'
-    : graph.counts.failed ? 'FAILED'
-      : graph.counts.cancelled ? 'CANCELLED'
-        : graph.counts.blocked ? (graph.counts.success ? 'PARTIALLY_COMPLETED' : 'BLOCKED')
-          : 'COMPLETED';
+    : qualityGate.status === 'BLOCKED' ? 'BLOCKED'
+      : qualityGate.status !== 'PASSED' ? 'FAILED'
+        : graph.counts.failed ? 'FAILED'
+          : graph.counts.cancelled ? 'CANCELLED'
+            : graph.counts.blocked ? (graph.counts.success ? 'PARTIALLY_COMPLETED' : 'BLOCKED')
+              : 'COMPLETED';
 
   const memoryEpisodeId = input.memoryEpisodeId || `${input.taskId || 'objective'}:${plan.planId}`;
   let memoryPersistence = { enabled: Boolean(memoryStore), persisted: false, episodeId: memoryEpisodeId, recalledEpisodes: recalledMemory.length, ...(memoryLoadError ? { loadError: memoryLoadError } : {}), ...(memoryRecallError ? { recallError: memoryRecallError } : {}) };
@@ -528,7 +530,7 @@ async function runObjectiveInternal(input = {}, options = {}) {
   }
 
   return {
-    ok: graph.ok && !requiresHumanApproval,
+    ok: status === 'COMPLETED' && graph.ok && qualityGate.status === 'PASSED' && !requiresHumanApproval,
     journeyId: `objective_${nanoid(12)}`,
     objective: plan.objective,
     objectiveType: plan.objectiveType,

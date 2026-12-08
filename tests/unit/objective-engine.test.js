@@ -202,3 +202,33 @@ describe('dynamic objective specialist composition', () => {
     expect(registry.get(dynamicId)).toBeNull();
   });
 });
+
+
+describe('objective completion requires a passing independent quality gate', () => {
+  it('does not report COMPLETED when a successful specialist returns an empty artifact', async () => {
+    const { runObjective, buildObjectivePlanFromProposal } = await import('../../orchestration/objective-engine.js');
+    const { createAgentRegistry } = await import('../../orchestration/agent-registry.js');
+    const registry = createAgentRegistry([{
+      id: 'empty_artifact_specialist',
+      capabilities: ['revenue_intelligence'],
+      allowedTools: ['revenue.intelligence'],
+      handlers: { 'revenue.intelligence': async () => ({}) },
+    }]);
+    const plan = buildObjectivePlanFromProposal({
+      objective: 'Review revenue performance',
+      registry,
+      proposedSteps: [{
+        id: 'revenue',
+        tool: 'revenue.intelligence',
+        args: { days: 7 },
+        dependsOn: [],
+        reason: 'Produce a structured revenue artifact.',
+      }],
+    });
+    const result = await runObjective({ plan }, { registry, disableMemory: true });
+    expect(result.results.find((item) => item.tool === 'revenue.intelligence').status).toBe('success');
+    expect(result.qualityGate.status).toBe('FAILED');
+    expect(result.status).toBe('FAILED');
+    expect(result.ok).toBe(false);
+  });
+});
