@@ -18,7 +18,7 @@ let activeSlots = 0;
 function sessionKeyFor(tenantId, taskId) {
   if (!isValidTenantId(tenantId)) throw new Error('A valid tenant id is required for browser sessions.');
   if (taskId != null && !isValidTaskId(taskId)) throw new Error('Invalid task id for browser session.');
-  return tenantId + '\u0000' + (taskId || '');
+  return tenantId + '::' + (taskId || 'default');
 }
 
 function profileDirFor(tenantId, taskId) {
@@ -212,7 +212,6 @@ export async function closeTenant(tenantId) {
 
 export async function closeAll() {
   await Promise.all([...sessions.keys()].map((key) => closeSession(key)));
-  for (const resolve of waiters.splice(0)) resolve();
   if (sweeper) {
     clearInterval(sweeper);
     sweeper = null;

@@ -3,9 +3,9 @@
 // API.
 //
 // Session ownership is decided per call:
-//   - Inside withTenant(...), work runs against that tenant's own persistent
-//     context (browser/session-registry.js). Cookies and storage cannot cross
-//     tenants because each context is rooted in a separate profile directory.
+//   - Inside a task scope, work runs against that task's own persistent
+//     context; otherwise an isolated tenant default context is used. Cookies
+//     and storage cannot cross task or tenant profile directories.
 //   - Outside any tenant scope, the legacy single shared context is used, so
 //     single-tenant installs and existing callers keep working unchanged.
 //   - With BROWSER_TENANT_ISOLATION=0 the legacy shared context is always used.
@@ -77,7 +77,7 @@ async function ensureLaunched() {
 
 /** True when the caller has a tenant bound and isolation is enabled. */
 function tenantScoped() {
-  return config.browser.tenantIsolation && Boolean(currentTenantId());
+  return Boolean(currentTenantId()) && (config.browser.tenantIsolation || Boolean(currentTaskId()));
 }
 
 
@@ -373,6 +373,7 @@ const api = {
       else await closeTenant(currentTenantId());
       return;
     }
+    await closeAllTenantSessions();
     try { if (contextInstance) await contextInstance.close(); } catch {}
     pageInstance = null;
     contextInstance = null;
