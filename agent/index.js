@@ -50,7 +50,7 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
 
   const event = typeof onEvent === 'function' ? onEvent : () => {};
   const startedAt = Date.now();
-  const provider = getProvider();
+  let provider;
   const maxSteps = resolveAgentMaxSteps(task, goal);
 
   const state = {
@@ -63,6 +63,7 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
   event({ type: 'run_start', runId: run.id, taskId: task?.id, goal });
 
   try {
+    provider = getProvider();
     while (true) {
       if (signal.aborted) { state.finished = true; state.finalStatus = 'cancelled'; state.finalError = 'Run cancelled by operator'; break; }
       const elapsed = Date.now() - startedAt;
