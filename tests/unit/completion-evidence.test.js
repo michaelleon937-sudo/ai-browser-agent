@@ -17,10 +17,16 @@ describe('completion evidence gate', () => {
     expect(hasCompletionEvidence([{ tool: 'web_search', status: 'success', observation: { results: [{ url: 'https://example.com', title: 'Example' }] } }])).toBe(true);
   });
 
-  it('requires a successful browser readback after navigation or browser mutation', () => {
+  it('accepts navigate auto-snapshot evidence and requires readback after browser mutations', () => {
     expect(hasCompletionEvidence([
-      { tool: 'browser_navigate', status: 'success', observation: { url: 'https://example.com' } },
+      { tool: 'browser_navigate', status: 'success', observation: { url: 'https://example.com', title: 'Example' } },
     ])).toBe(false);
+    expect(hasCompletionEvidence([
+      { tool: 'browser_navigate', status: 'success', observation: {
+        url: 'https://example.com', title: 'Example',
+        note: 'Auto-snapshot after navigate. Use element refs from this snapshot.',
+      } },
+    ])).toBe(true);
     expect(hasCompletionEvidence([
       { tool: 'browser_click', status: 'success', observation: { clicked: true } },
     ])).toBe(false);

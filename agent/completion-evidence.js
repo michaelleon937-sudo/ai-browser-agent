@@ -11,7 +11,6 @@ const NON_EVIDENCE_TOOLS = new Set([
 ]);
 
 const BROWSER_ACTION_TOOLS = new Set([
-  'browser_navigate',
   'browser_click',
   'browser_hover',
   'browser_type',
@@ -36,6 +35,12 @@ function hasObservation(step) {
   if (value === null || value === undefined) return false;
   if (typeof value === 'object' && !Array.isArray(value) &&
       (value.ok === false || value.success === false || value.status === 'error')) return false;
+  if (step?.tool === 'browser_navigate') {
+    const autoSnapshot = typeof value.note === 'string' &&
+      value.note.startsWith('Auto-snapshot after navigate.');
+    const snapshotPayload = Array.isArray(value.elements) || value.snapshot !== undefined;
+    if (!autoSnapshot && !snapshotPayload) return false;
+  }
   if (typeof value === 'string') return value.trim().length > 0;
   if (Array.isArray(value)) return value.length > 0;
   if (typeof value === 'object') return Object.keys(value).length > 0;
