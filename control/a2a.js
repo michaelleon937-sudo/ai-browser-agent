@@ -36,7 +36,7 @@ function extractText(message) {
 function taskState(status) {
   const value = String(status || '').toLowerCase();
   if (['idle', 'queued', 'pending', 'submitted', 'created'].includes(value)) return 'TASK_STATE_SUBMITTED';
-  if (['running', 'processing', 'retrying'].includes(value)) return 'TASK_STATE_WORKING';
+  if (['running', 'processing', 'retrying', 'cancelling'].includes(value)) return 'TASK_STATE_WORKING';
   if (['awaiting_approval', 'blocked', 'input_required'].includes(value)) return 'TASK_STATE_INPUT_REQUIRED';
   if (['success', 'completed', 'complete', 'succeeded'].includes(value)) return 'TASK_STATE_COMPLETED';
   if (['cancelled', 'canceled'].includes(value)) return 'TASK_STATE_CANCELED';

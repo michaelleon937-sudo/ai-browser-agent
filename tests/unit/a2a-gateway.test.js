@@ -196,7 +196,7 @@ describe('A2A 1.0 JSON-RPC gateway', () => {
   it('supports CancelTask and requests cooperative cancellation through the Control tool', async () => {
     invokeControlToolMock
       .mockResolvedValueOnce({ ok: true, status: 200, body: { result: { ok: true, cancelRequested: true, taskId: 'task-cancel-1', runId: 'run-cancel-1' } } })
-      .mockResolvedValueOnce({ ok: true, status: 200, body: { result: { ok: true, task: { id: 'task-cancel-1', name: 'Cancelable task', goal: 'Stop safely', status: 'running', metadata_json: JSON.stringify({ a2aContextId: 'ctx-cancel-1' }) }, latestRun: { id: 'run-cancel-1', status: 'running', started_at: new Date().toISOString() } } } });
+      .mockResolvedValueOnce({ ok: true, status: 200, body: { result: { ok: true, task: { id: 'task-cancel-1', name: 'Cancelable task', goal: 'Stop safely', status: 'running', metadata_json: JSON.stringify({ a2aContextId: 'ctx-cancel-1' }) }, latestRun: { id: 'run-cancel-1', status: 'cancelling', started_at: new Date().toISOString() } } } });
     const response = await fetch(`${baseUrl}/a2a`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer test-control-token', 'idempotency-key': 'cancel-key-1' }, body: JSON.stringify({ jsonrpc: '2.0', id: 'cancel-1', method: 'CancelTask', params: { id: 'task-cancel-1' } }) });
     const payload = await response.json();
     expect(response.status).toBe(200);
