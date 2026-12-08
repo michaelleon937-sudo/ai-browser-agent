@@ -62,7 +62,7 @@ it('pauses at a specialist approval gate and resumes only after explicit approva
   handlers:{'client.whatsapp_presentation':async()=>({ok:true,presentation:{id:'pres-test'}})},
  },{
   id:'revenue_specialist',capabilities:['revenue_intelligence'],allowedTools:['revenue.intelligence'],
-  handlers:{'revenue.intelligence':async()=>({ok:true})},
+  handlers:{'revenue.intelligence':async()=>({ok:true,report:{total:12}})},
  }]);
  const plan=planObjective({objective:'qualify this client and prepare a presentation',prospectId:'p-test'});
  const paused=await runObjective({plan},{registry});
