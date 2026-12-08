@@ -12,6 +12,7 @@ process.env.DATA_DIR = tmpRoot;
 process.env.NODE_ENV = 'test';
 
 const { registerA2ARoutes } = await import('../../control/a2a.js');
+const { isAllowedTool, isMutatingTool } = await import('../../control/policy.js');
 
 let server;
 let baseUrl;
@@ -207,6 +208,13 @@ describe('A2A 1.0 JSON-RPC gateway', () => {
     });
     expect((await unsupported.json()).error.code).toBe(-32601);
     expect(invokeControlToolMock).not.toHaveBeenCalled();
+  });
+
+  it('registers A2A task update/list operations in the deny-by-default Control policy', () => {
+    expect(isAllowedTool('agent.update_task')).toBe(true);
+    expect(isAllowedTool('agent.list_tasks')).toBe(true);
+    expect(isMutatingTool('agent.update_task')).toBe(true);
+    expect(isMutatingTool('agent.list_tasks')).toBe(false);
   });
 
   it('rejects empty and oversized messages without starting work', async () => {

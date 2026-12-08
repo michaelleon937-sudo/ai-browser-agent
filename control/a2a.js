@@ -144,7 +144,7 @@ export function buildA2AAgentCard(req) {
       bearerAuth: { type: 'http', scheme: 'bearer' },
       tenantToken: { type: 'apiKey', in: 'header', name: 'X-Nexora-Tenant-Token' },
     },
-    security: [{ bearerAuth: [] }],
+    security: [{ bearerAuth: [], tenantToken: [] }],
     'x-nexora-tenant-token-header': 'X-Nexora-Tenant-Token',
     skills: [
       { id: 'browser-automation', name: 'Browser automation', description: 'Navigate, inspect and operate browser sessions with tenant and task isolation.', tags: ['browser', 'automation', 'research'] },
@@ -227,6 +227,9 @@ export function registerA2ARoutes(router, { controlAuthMiddleware, tenantContext
           const existing = await invoke('agent.get_task', { taskId: message.taskId }, null, 'get-existing');
           task = existing?.task;
           if (!task) return rpcError(res, id, -32004, 'Task not found');
+          if (existing.latestRun && ['running', 'awaiting_approval'].includes(String(existing.latestRun.status).toLowerCase())) {
+            return rpcError(res, id, -32009, 'Task already has an active run');
+          }
           const metadata = parseMetadata(task);
           contextId = metadata.a2aContextId || metadata.contextId || task.id;
           if (message.contextId && message.contextId !== contextId) {
