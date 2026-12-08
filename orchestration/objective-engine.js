@@ -90,7 +90,22 @@ function createDefaultAgentRegistry() {
 
 const defaultRegistry = createDefaultAgentRegistry();
 
-export function listDefaultSpecialists() { return defaultRegistry.list(); }
+const toolGuidance = {
+  'github.inspect_repository': { optionalArgs: ['owner', 'repo', 'ref'], description: 'Read-only repository metadata and workflow discovery.' },
+  'github.read_file': { requiredArgs: ['path'], optionalArgs: ['ref'], description: 'Read a repository file without changing it.' },
+  'github.create_repair_branch': { requiredArgs: ['branch'], example: { branch: 'repair/fix-description' }, constraints: ['Use a deterministic repair/<slug> branch name.', 'The branch is based on the repository default branch.', 'Never target the default branch.'] },
+  'github.modify_file': { requiredArgs: ['branch', 'path', 'content', 'message'], constraints: ['branch must be repair/<slug>.', 'force writes are forbidden.', 'identical content is treated as a no-op.'] },
+  'github.run_tests': { requiredArgs: ['ref'], constraints: ['ref must be the approved repair/<slug> branch.', 'CI dispatch is approval-gated.', 'A matching in-progress run for the exact head SHA is reused.'] },
+  'github.get_test_results': { optionalArgs: ['ref', 'after', 'headSha', 'runId', 'waitForCompletionMs', 'requireSuccess'], constraints: ['Bind polling to the exact headSha and runId returned by github.run_tests when available.', 'waitForCompletionMs is capped at 180000.', 'Set requireSuccess=true before QA.'] },
+  'github.create_pull_request': { requiredArgs: ['branch', 'title', 'body'], constraints: ['Creates or reuses a draft PR only.', 'Never merge.'] },
+};
+
+export function listDefaultSpecialists() {
+  return defaultRegistry.list().map((specialist) => ({
+    ...specialist,
+    toolGuidance: Object.fromEntries(specialist.allowedTools.map((tool) => [tool, toolGuidance[tool] || {}])),
+  }));
+}
 
 export function classifyObjective(objective = '') {
   const goal = lower(objective);

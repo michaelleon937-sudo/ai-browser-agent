@@ -1,5 +1,5 @@
 import { describe,it,expect } from 'vitest';
-import { classifyObjective,planObjective,validateObjectivePlan,buildObjectivePlanFromProposal } from '../../orchestration/objective-engine.js';
+import { classifyObjective,planObjective,validateObjectivePlan,buildObjectivePlanFromProposal,listDefaultSpecialists } from '../../orchestration/objective-engine.js';
 describe('objective-driven orchestration',()=>{
  it('classifies objectives',()=>{expect(classifyObjective('qualify this prospect and present the best offer')).toBe('CLIENT_REVENUE');expect(classifyObjective('increase revenue and close more sales')).toBe('REVENUE_GROWTH');});
  it('composes existing intelligence in dependency order',()=>{const p=planObjective({objective:'qualify this prospect and present the best offer',prospectId:'p1'});expect(p.steps.map(s=>s.tool)).toEqual(['client.intelligence','client.whatsapp_presentation','revenue.intelligence','quality.verify']);expect(p.steps[1].dependsOn).toContain(p.steps[0].id);expect(p.steps[3].dependsOn).toEqual(p.steps.slice(0,3).map(s=>s.id));expect(validateObjectivePlan(p).ok).toBe(true);});
@@ -187,5 +187,14 @@ describe('GitHub CI dependency handoff', () => {
     const result = await runObjective({ plan, approvedStepIds: ['branch', 'ci'] }, { registry });
     expect(result.status).toBe('COMPLETED');
     expect(calls[0]).toMatchObject({ ref: 'repair/fix-one', after: '2026-12-07T00:00:00.000Z', headSha: 'head-sha', runId: 77, waitForCompletionMs: 180000, requireSuccess: true });
+  });
+});
+describe('supervisor capability discovery contracts', () => {
+  it('returns argument requirements and safety constraints for GitHub repair tools', () => {
+    const software = listDefaultSpecialists().find((specialist) => specialist.id === 'specialist_software_engineering');
+    expect(software.toolGuidance['github.create_repair_branch'].requiredArgs).toEqual(['branch']);
+    expect(software.toolGuidance['github.modify_file'].requiredArgs).toEqual(['branch', 'path', 'content', 'message']);
+    expect(software.toolGuidance['github.get_test_results'].optionalArgs).toContain('headSha');
+    expect(software.toolGuidance['github.create_pull_request'].constraints).toContain('Creates or reuses a draft PR only.');
   });
 });
