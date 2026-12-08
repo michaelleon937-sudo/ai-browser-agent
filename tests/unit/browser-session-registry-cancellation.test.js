@@ -1,9 +1,14 @@
-import { describe, it, expect } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import http from 'node:http';
 import { withTenant } from '../../browser/tenant-context.js';
+import browserApi from '../../browser/index.js';
 import { config } from '../../config/index.js';
 import * as registry from '../../browser/session-registry.js';
 
-async function waitUntil(predicate, timeoutMs = 5000) {
+let server;
+let pageUrl;
+
+async function waitUntil(predicate, timeoutMs = 8000) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     if (predicate()) return;
@@ -11,6 +16,20 @@ async function waitUntil(predicate, timeoutMs = 5000) {
   }
   throw new Error('Timed out waiting for browser session state.');
 }
+
+beforeAll(async () => {
+  server = http.createServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'text/html' });
+    res.end('<html><body><h1>session lifecycle test</h1></body></html>');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  pageUrl = `http://127.0.0.1:${server.address().port}/`;
+});
+
+afterAll(async () => {
+  await registry.closeAll();
+  if (server) await new Promise((resolve) => server.close(resolve));
+});
 
 describe('browser session creation cancellation', () => {
   it('cancels queued tenant creation during closeAll and releases every slot', async () => {
@@ -21,13 +40,16 @@ describe('browser session creation cancellation', () => {
     let activeOperation;
 
     try {
-      activeOperation = withTenant('shutdown-owner', () => new Promise((resolve) => {
-        releaseActive = resolve;
-      }));
+      activeOperation = withTenant('shutdown-owner', async () => {
+        await browserApi.navigate(pageUrl);
+        await new Promise((resolve) => { releaseActive = resolve; });
+      });
 
       await waitUntil(() => Boolean(registry.getSession('shutdown-owner')));
-      const queuedOperation = withTenant('shutdown-waiter', () => 'must-not-run')
-        .then(() => 'resolved', () => 'rejected');
+      const queuedOperation = withTenant('shutdown-waiter', async () => {
+        await browserApi.navigate(pageUrl);
+        return 'must-not-run';
+      }).then(() => 'resolved', () => 'rejected');
       await waitUntil(() => registry.__testing.waitingCount() === 1);
 
       await registry.closeAll();
@@ -45,7 +67,7 @@ describe('browser session creation cancellation', () => {
       await registry.closeAll();
       config.browser.maxTenantContexts = previousLimit;
     }
-  });
+  }, 15000);
 
   it('cancels only the requested tenant pending creation', async () => {
     await registry.closeAll();
@@ -55,13 +77,16 @@ describe('browser session creation cancellation', () => {
     let activeOperation;
 
     try {
-      activeOperation = withTenant('tenant-owner', () => new Promise((resolve) => {
-        releaseActive = resolve;
-      }));
+      activeOperation = withTenant('tenant-owner', async () => {
+        await browserApi.navigate(pageUrl);
+        await new Promise((resolve) => { releaseActive = resolve; });
+      });
       await waitUntil(() => Boolean(registry.getSession('tenant-owner')));
 
-      const queuedOperation = withTenant('tenant-to-close', () => 'must-not-run')
-        .then(() => 'resolved', () => 'rejected');
+      const queuedOperation = withTenant('tenant-to-close', async () => {
+        await browserApi.navigate(pageUrl);
+        return 'must-not-run';
+      }).then(() => 'resolved', () => 'rejected');
       await waitUntil(() => registry.__testing.waitingCount() === 1);
 
       await registry.closeTenant('tenant-to-close');
@@ -79,5 +104,5 @@ describe('browser session creation cancellation', () => {
       await registry.closeAll();
       config.browser.maxTenantContexts = previousLimit;
     }
-  });
+  }, 15000);
 });
