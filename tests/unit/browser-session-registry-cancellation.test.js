@@ -1,9 +1,20 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import http from 'node:http';
-import { withTenant } from '../../browser/tenant-context.js';
-import browserApi from '../../browser/index.js';
-import { config } from '../../config/index.js';
-import * as registry from '../../browser/session-registry.js';
+
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aba-session-cancel-'));
+process.env.DATA_DIR = tmpRoot;
+process.env.BROWSER_USER_DATA_DIR = path.join(tmpRoot, 'profiles');
+process.env.BROWSER_TENANT_ISOLATION = '1';
+process.env.BROWSER_MAX_TENANT_CONTEXTS = '8';
+process.env.BROWSER_CONTEXT_IDLE_TIMEOUT_MS = '60000';
+
+const { withTenant } = await import('../../browser/tenant-context.js');
+const browserApi = (await import('../../browser/index.js')).default;
+const { config } = await import('../../config/index.js');
+const registry = await import('../../browser/session-registry.js');
 
 let server;
 let pageUrl;
@@ -29,6 +40,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await registry.closeAll();
   if (server) await new Promise((resolve) => server.close(resolve));
+  fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
 
 describe('browser session creation cancellation', () => {
