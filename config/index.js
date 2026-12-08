@@ -115,6 +115,16 @@ export const config = {
     websiteSamplesDir: process.env.WEBSITE_SAMPLES_DIR || path.join(DATA_DIR, 'website-samples'),
   },
 
+  workspace: {
+    root: process.env.WORKSPACE_ROOT || path.join(DATA_DIR, 'workspaces'),
+    maxFileBytes: num(process.env.WORKSPACE_MAX_FILE_BYTES, 256 * 1024),
+    maxFiles: num(process.env.WORKSPACE_MAX_FILES, 500),
+    maxSearchResults: num(process.env.WORKSPACE_MAX_SEARCH_RESULTS, 50),
+    checkTimeoutMs: num(process.env.WORKSPACE_CHECK_TIMEOUT_MS, 120_000),
+    sandboxMode: String(process.env.WORKSPACE_SANDBOX_MODE || 'disabled').toLowerCase(),
+    dockerImage: process.env.WORKSPACE_DOCKER_IMAGE || 'node:20-alpine',
+  },
+
   scheduler: {
     tickMs: num(process.env.SCHEDULER_TICK_MS, 15_000),
     defaultTimezone: process.env.SCHEDULER_DEFAULT_TZ || 'UTC',
@@ -147,6 +157,7 @@ export function ensureDirs() {
   fs.mkdirSync(config.browser.screenshotDir, { recursive: true });
   fs.mkdirSync(path.dirname(config.database.path), { recursive: true });
   fs.mkdirSync(config.storage.websiteSamplesDir, { recursive: true });
+  fs.mkdirSync(config.workspace.root, { recursive: true, mode: 0o700 });
 }
 
 export function validate() {
@@ -157,6 +168,15 @@ export function validate() {
   }
   if (config.ai.provider === 'openai-compatible') {
     if (!config.ai.openai.apiKey) problems.push('OPENAI_API_KEY is required when AI_PROVIDER=openai-compatible');
+  }
+  if (!['disabled', 'docker'].includes(config.workspace.sandboxMode)) {
+    problems.push('WORKSPACE_SANDBOX_MODE must be disabled or docker');
+  }
+  if (!Number.isInteger(config.workspace.maxFileBytes) || config.workspace.maxFileBytes < 1024 || config.workspace.maxFileBytes > 1024 * 1024) {
+    problems.push('WORKSPACE_MAX_FILE_BYTES must be between 1024 and 1048576');
+  }
+  if (!Number.isInteger(config.workspace.checkTimeoutMs) || config.workspace.checkTimeoutMs < 1000 || config.workspace.checkTimeoutMs > 300000) {
+    problems.push('WORKSPACE_CHECK_TIMEOUT_MS must be between 1000 and 300000');
   }
   const stubAllowed = String(config.env || 'production').toLowerCase() === 'test' ||
     (String(config.env || 'production').toLowerCase() !== 'production' && process.env.AI_ALLOW_STUB === 'true');
