@@ -36,3 +36,14 @@ class_name = "ReplayGuard"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["ReplayGuard"]
+
+# Explicit Preview bindings. Previews do not inherit production bindings.
+[previews.ai]
+binding = "AI"
+
+[previews.browser]
+binding = "BROWSER"
+
+[[previews.durable_objects.bindings]]
+name = "REPLAY_GUARD"
+class_name = "ReplayGuard"
