@@ -91,6 +91,19 @@ describe('agent/ai', () => {
     expect(isSensitive('browser_click', { target: 'e2' }, observation)).toBe(true);
   });
 
+
+
+  it('requires approval before entering card numbers or other long numeric payment data', () => {
+    expect(isSensitive('browser_fill', { target: 'e1', value: '4111 1111 1111 1111' }, { elements: [] })).toBe(true);
+    expect(isSensitive('browser_type', { target: 'e1', text: '123-45-6789' }, { elements: [] })).toBe(true);
+  });
+
+  it('requires approval for data entry and option changes on payment pages', () => {
+    const observation = { url: 'https://shop.example/checkout', visibleText: 'Payment method' };
+    expect(isSensitive('browser_type', { target: 'e1', text: 'Jane Doe' }, observation)).toBe(true);
+    expect(isSensitive('browser_select_option', { target: 'e2', value: 'cancel subscription' }, { elements: [{ ref: 'e2', label: 'Account action' }] })).toBe(true);
+  });
+
   it('does not treat Phase 2/3 tools as sensitive', () => {
     process.env.HUMAN_APPROVAL_REQUIRED = 'true';
     expect(isSensitive('save_prospect', { businessName: 'x' })).toBe(false);

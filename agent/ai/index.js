@@ -560,16 +560,11 @@ const SENSITIVE_TOOLS = new Set([
   'supervisor_execute_objective',
 ]);
 const HIGH_IMPACT_ACTION = /\b(?:send|submit|publish|post|share|buy|purchase|checkout|pay|payment|transfer|delete|remove|cancel|confirm|book|reserve|place order|invite|approve|merge|deploy|save|update|apply|upload|create|add|subscribe|unsubscribe)\b/i;
-const HIGH_IMPACT_PAGE = /\b(?:checkout|payment|payment method|payment details|card number|credit card|debit card|pay now|billing|invoice|bank|wallet|subscription|money transfer|delete account|cancel subscription|place order)\b/i;
+const HIGH_IMPACT_PAGE = /\b(?:checkout|payment|billing|invoice|bank|wallet|subscription|money transfer|delete account|cancel subscription|place order)\b/i;
 
 export function isSensitive(tool, args = {}, observation = null) {
   // Hard safety boundaries remain active even when optional approvals are disabled.
   if (SENSITIVE_TOOLS.has(tool)) return true;
-
-  if (tool === 'browser_type' || tool === 'browser_fill') {
-    const text = String(args?.text || args?.value || '');
-    if (/password|credit.?card|ssn|cvv|card.?number/i.test(text)) return true;
-  }
 
   const elements = Array.isArray(observation?.elements) ? observation.elements : [];
   const target = String(args?.target || '').trim();
@@ -578,6 +573,20 @@ export function isSensitive(tool, args = {}, observation = null) {
   const targetText = [target, selected?.name, selected?.role, selected?.type, selected?.ariaLabel, selected?.text, selected?.label, selected?.value, selected?.placeholder].filter(Boolean).join(' ');
   const pageText = [observation?.url, observation?.title, observation?.visibleText, observation?.textPreview, elementText]
     .filter(Boolean).join(' ');
+
+  if (tool === 'browser_type' || tool === 'browser_fill') {
+    const text = String(args?.text || args?.value || '');
+    const digits = text.replace(/\D/g, '');
+    if (/password|credit.?card|ssn|cvv|card.?number|social security/i.test(text)
+      || /\b\d{3}-?\d{2}-?\d{4}\b/.test(text)
+      || (digits.length >= 13 && digits.length <= 19)
+      || HIGH_IMPACT_PAGE.test(pageText)) return true;
+  }
+
+  if (tool === 'browser_select_option') {
+    const optionText = [targetText, args?.value].filter(Boolean).join(' ');
+    if (HIGH_IMPACT_ACTION.test(optionText) || HIGH_IMPACT_PAGE.test(pageText)) return true;
+  }
 
   if (tool === 'browser_click') {
     if (!observation) return true;
