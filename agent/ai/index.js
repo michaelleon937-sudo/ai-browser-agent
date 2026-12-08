@@ -560,7 +560,7 @@ const SENSITIVE_TOOLS = new Set([
   'supervisor_execute_objective',
 ]);
 const HIGH_IMPACT_ACTION = /\b(?:send|submit|publish|post|share|buy|purchase|checkout|pay|payment|transfer|delete|remove|cancel|confirm|book|reserve|place order|invite|approve|merge|deploy|save|update|apply|upload|create|add|subscribe|unsubscribe)\b/i;
-const HIGH_IMPACT_PAGE = /\b(?:checkout|payment|billing|invoice|bank|wallet|subscription|money transfer|delete account|cancel subscription|place order)\b/i;
+const HIGH_IMPACT_PAGE = /\b(?:checkout|payment|payment method|payment details|card number|credit card|debit card|pay now|billing|invoice|bank|wallet|subscription|money transfer|delete account|cancel subscription|place order)\b/i;
 
 export function isSensitive(tool, args = {}, observation = null) {
   // Hard safety boundaries remain active even when optional approvals are disabled.
