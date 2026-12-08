@@ -3,7 +3,7 @@
 // Full implementation restored after accidental empty push.
 
 import browser from '../browser/index.js';
-import { tasks, runs, steps, errors as dbErrors, websiteSamples, prospects, opportunities, samples, proposals, outreachMessages, assertOutreachOwnership } from '../database/index.js';
+import { tasks, runs, steps, errors as dbErrors, websiteSamples, prospects, opportunities, samples, proposals, outreachMessages, assertOutreachOwnership, LEGACY_TENANT } from '../database/index.js';
 import { config, redact } from '../config/index.js';
 import { getProvider, isKnownTool, ACTION_TOOLS, isSensitive } from './ai/index.js';
 import { notify } from '../notifications/index.js';
@@ -16,10 +16,12 @@ import { generateProposal } from '../integrations/proposal-generation.js';
 import { webSearch } from '../integrations/web-search.js';
 import { buildOutreachDraft } from '../integrations/outreach-prep.js';
 import { hasCompletionEvidence } from './completion-evidence.js';
+import { randomUUID } from 'node:crypto';
+import { currentTenantId, withTenant, withTask } from '../browser/tenant-context.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: providedRunId } = {}) {
+async function runAgentInternal({ taskId, goal: providedGoal, onEvent, runId: providedRunId } = {}) {
   const task = taskId ? tasks.get(taskId) : null;
   const goal = providedGoal || task?.goal;
   if (!goal) throw new Error('runAgent requires either taskId or goal');
@@ -830,4 +832,25 @@ async function executeAction(action, context = {}) {
     default:
       throw new Error(`Tool not implemented in executor: ${tool}`);
   }
+}
+
+
+/**
+ * Run every agent execution inside a tenant + unique task/run browser scope.
+ * A task's browser profile is never shared with another task or concurrent run.
+ * The context is closed when the run finishes, including failure paths.
+ */
+export async function runAgent(options = {}) {
+  const tenantId = currentTenantId() || LEGACY_TENANT;
+  const taskPart = String(options.taskId || 'ad-hoc');
+  const runPart = String(options.runId || randomUUID());
+  const browserTaskScope = taskPart + '.' + runPart;
+
+  return withTenant(tenantId, () => withTask(browserTaskScope, async () => {
+    try {
+      return await runAgentInternal(options);
+    } finally {
+      try { await browser.close(); } catch {}
+    }
+  }));
 }

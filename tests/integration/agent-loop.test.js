@@ -7,10 +7,14 @@ import fs from 'node:fs';
 let runAgent;
 let migrate, closeDb;
 let tmpDbPath;
+let browserProfileDir;
 
 beforeAll(async () => {
   tmpDbPath = path.join(os.tmpdir(), `agent-loop-${Date.now()}.db`);
   process.env.DATABASE_PATH = tmpDbPath;
+  browserProfileDir = path.join(os.tmpdir(), 'agent-loop-profiles-' + Date.now());
+  process.env.BROWSER_USER_DATA_DIR = browserProfileDir;
+  process.env.BROWSER_TENANT_ISOLATION = '1';
   // Website samples must be writable; default /data/website-samples is not on CI runners.
   process.env.WEBSITE_SAMPLES_DIR = path.join(os.tmpdir(), `agent-loop-samples-${Date.now()}`);
   process.env.AI_PROVIDER = 'stub';
@@ -23,12 +27,15 @@ beforeAll(async () => {
 afterAll(() => {
   try { closeDb(); } catch {}
   try { fs.unlinkSync(tmpDbPath); } catch {}
+  try { fs.rmSync(browserProfileDir, { recursive: true, force: true }); } catch {}
 });
 
 describe('agent loop integration', () => {
-  it('completes a simple example.com goal via stub provider', async () => {
+  it('completes a simple example.com goal and closes its isolated run context', async () => {
     const result = await runAgent({ goal: 'Visit example.com and report the status code' });
     expect(result.status).toBe('success');
+    const { listSessions } = await import('../../browser/session-registry.js');
+    expect(listSessions().filter((session) => session.tenantId === 'legacy' && session.taskId?.startsWith('ad-hoc.'))).toHaveLength(0);
   }, 60_000);
 
   it('PHASE 4: create sample and proposal for an opportunity (website sampleType)', async () => {
