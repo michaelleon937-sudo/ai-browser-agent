@@ -29,6 +29,13 @@ binding = "AI"
 [browser]
 binding = "BROWSER"
 
+# Preview-only bindings use the Cloudflare Free plan quotas.
+[previews.ai]
+binding = "AI"
+
+[previews.browser]
+binding = "BROWSER"
+
 [[durable_objects.bindings]]
 name = "REPLAY_GUARD"
 class_name = "ReplayGuard"
