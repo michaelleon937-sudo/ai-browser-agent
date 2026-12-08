@@ -111,6 +111,60 @@ export function createAgentRegistry(initialAgents = []) {
     }
   }
 
+
+  // Internal trusted catalog for composing ephemeral specialists. Handlers are
+  // returned only to in-process code; describe/list never expose executable code.
+  function getToolCatalog() {
+    const catalog = new Map();
+    for (const agent of agents.values()) {
+      for (const tool of agent.deniedTools) {
+        const entry = catalog.get(tool) || {
+          tool,
+          handlers: new Set(),
+          requiresApproval: false,
+          sourceAgentIds: new Set(),
+          sourceCapabilities: new Set(),
+          denied: false,
+        };
+        entry.denied = true;
+        catalog.set(tool, entry);
+      }
+      for (const tool of agent.allowedTools) {
+        const entry = catalog.get(tool) || {
+          tool,
+          handlers: new Set(),
+          requiresApproval: false,
+          sourceAgentIds: new Set(),
+          sourceCapabilities: new Set(),
+          denied: false,
+        };
+        if (agent.deniedTools.includes(tool)) {
+          entry.denied = true;
+          catalog.set(tool, entry);
+          continue;
+        }
+        const handler = agent.handlers[tool];
+        if (typeof handler !== 'function') continue;
+        entry.handlers.add(handler);
+        entry.requiresApproval = entry.requiresApproval || agent.requiresApprovalFor.includes(tool);
+        entry.sourceAgentIds.add(agent.id);
+        for (const capability of agent.capabilities) entry.sourceCapabilities.add(capability);
+        catalog.set(tool, entry);
+      }
+    }
+    return [...catalog.values()]
+      .map((entry) => ({
+        tool: entry.tool,
+        handler: entry.handlers.size === 1 ? [...entry.handlers][0] : null,
+        ambiguous: entry.handlers.size > 1,
+        denied: entry.denied === true,
+        requiresApproval: entry.requiresApproval,
+        sourceAgentIds: [...entry.sourceAgentIds].sort(),
+        sourceCapabilities: [...entry.sourceCapabilities].sort(),
+      }))
+      .sort((a, b) => a.tool.localeCompare(b.tool));
+  }
+
   function describe(agent) {
     return {
       id: agent.id,
@@ -126,5 +180,5 @@ export function createAgentRegistry(initialAgents = []) {
   }
 
   for (const agent of initialAgents) register(agent);
-  return Object.freeze({ register, unregister, get, list, find, resolve, authorize, execute });
+  return Object.freeze({ register, unregister, get, list, find, resolve, authorize, execute, getToolCatalog });
 }
