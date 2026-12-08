@@ -45,6 +45,21 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Audit dependency vulnerabilities (read-only)
+        continue-on-error: true
+        run: |
+          npm audit --json > "$RUNNER_TEMP/npm-audit.json" || true
+          node - "$RUNNER_TEMP/npm-audit.json" <<'NODE'
+          const fs = require("node:fs");
+          const report = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          const counts = report.metadata?.vulnerabilities ?? {};
+          console.log("NPM_AUDIT_COUNTS", JSON.stringify(counts));
+          for (const [name, item] of Object.entries(report.vulnerabilities ?? {})) {
+            const via = (item.via ?? []).map((entry) => typeof entry === "string" ? entry : entry.title).join("; ");
+            console.log("NPM_AUDIT_PACKAGE", JSON.stringify({ name, severity: item.severity, direct: item.isDirect, range: item.range, fixAvailable: item.fixAvailable, via }));
+          }
+          NODE
+
       - name: Install Playwright system dependencies
         run: sudo env "PATH=$PATH" npx playwright install-deps chromium
 
