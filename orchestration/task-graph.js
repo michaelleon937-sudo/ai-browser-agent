@@ -37,10 +37,26 @@ export function validateTaskGraph(tasks = []) {
   return { ok: true, taskCount: byId.size };
 }
 
+function waitForRetry(delayMs, signal) {
+  if (!Number.isFinite(delayMs) || delayMs <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    let timer;
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    };
+    timer = setTimeout(finish, delayMs);
+    signal?.addEventListener('abort', finish, { once: true });
+  });
+}
+
 export async function runTaskGraph({
   tasks = [], execute,
   concurrency = 3,
   maxRetries = 0,
+  retryBaseDelayMs = 250,
+  retryMaxDelayMs = 5000,
   agentConcurrency = {},
   resumeFrom = null,
   approvedTaskIds = [],
@@ -53,6 +69,8 @@ export async function runTaskGraph({
   if (typeof execute !== 'function') throw new Error('task graph execute handler is required');
   const limit = Math.max(1, Math.min(16, Math.floor(Number(concurrency) || 1)));
   const retries = Math.max(0, Math.min(3, Math.floor(Number(maxRetries) || 0)));
+  const baseRetryDelayMs = Math.max(0, Math.min(10000, Math.floor(Number(retryBaseDelayMs) || 0)));
+  const maxRetryDelay = Math.max(baseRetryDelayMs, Math.min(30000, Math.floor(Number(retryMaxDelayMs) || baseRetryDelayMs)));
   const startedAt = new Date().toISOString();
   const nodes = tasks.map((task) => ({ ...task, dependsOn: [...new Set(task.dependsOn || [])] }));
   const approved = new Set(approvedTaskIds || []);
@@ -125,6 +143,8 @@ export async function runTaskGraph({
         const retryable = error?.retryable === true || error?.code === 'AGENT_BUSY';
         if (!signal?.aborted && attempt <= retries && retryable) {
           await setState(task.id, { status: 'retrying', error: String(error?.message || error) });
+          const delayMs = Math.min(maxRetryDelay, baseRetryDelayMs * (2 ** (attempt - 1)));
+          await waitForRetry(delayMs, signal);
           continue;
         }
         await setState(task.id, {

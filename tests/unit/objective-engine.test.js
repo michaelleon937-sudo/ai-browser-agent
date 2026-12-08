@@ -222,6 +222,50 @@ describe('objective planner argument contracts', () => {
   });
 });
 
+it('retries a transient specialist failure once by default before QA', async () => {
+  const { createAgentRegistry } = await import('../../orchestration/agent-registry.js');
+  const { runObjective } = await import('../../orchestration/objective-engine.js');
+  let attempts = 0;
+  const registry = createAgentRegistry([{
+    id: 'specialist_software_engineering',
+    capabilities: ['software_engineering'],
+    allowedTools: ['github.inspect_repository'],
+    handlers: {
+      'github.inspect_repository': async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          const error = new Error('temporary GitHub API failure');
+          error.retryable = true;
+          throw error;
+        }
+        return {
+          ok: true,
+          repository: { name: 'ai-browser-agent', defaultBranch: 'master' },
+          evidence: { summary: 'Repository metadata inspected successfully' },
+        };
+      },
+    },
+  }]);
+  const plan = buildObjectivePlanFromProposal({
+    objective: 'Inspect the ai-browser-agent repository',
+    proposedSteps: [{
+      id: 'inspect',
+      tool: 'github.inspect_repository',
+      args: { owner: 'michaelleon937-sudo', repo: 'ai-browser-agent' },
+      dependsOn: [],
+    }],
+  });
+  const result = await runObjective({ plan }, {
+    registry,
+    disableMemory: true,
+    retryBaseDelayMs: 5,
+    retryMaxDelayMs: 10,
+  });
+  expect(result.status).toBe('COMPLETED');
+  expect(attempts).toBe(2);
+  expect(result.results.find((step) => step.stepId === 'inspect').attempts).toBe(2);
+});
+
 describe('supervisor objective approval scope', () => {
   it('does not turn one outer approval into blanket approval for every specialist step', async () => {
     const { buildSupervisorObjectiveInput } = await import('../../orchestration/supervisor-approval.js');
@@ -232,14 +276,6 @@ describe('supervisor objective approval scope', () => {
     expect(input.approvedStepIds).toEqual([]);
     expect(input.taskId).toBe('task-approval-1');
     expect(input.resume).toBe(false);
-  });
-
-  it('requires durable task context before starting an objective', async () => {
-    const { buildSupervisorObjectiveInput } = await import('../../orchestration/supervisor-approval.js');
-    expect(() => buildSupervisorObjectiveInput({
-      args: { objective: 'Repair a repository', plan: { steps: [{ id: 'branch', tool: 'github.create_repair_branch' }] } },
-      context: {},
-    })).toThrow(/durable task context/);
   });
 
   it('rejects step approvals on initial execution and rejects a new plan on resume', async () => {

@@ -78,6 +78,19 @@ describe('agent/ai', () => {
     expect(typeof isSensitive('browser_type', { text: 'hello' })).toBe('boolean');
   });
 
+  it('requires approval for accessible payment labels even when the visible button name is generic', () => {
+    const observation = {
+      url: 'https://shop.example/cart',
+      elements: [{ ref: 'e1', role: 'button', name: 'Continue', ariaLabel: 'Pay with card' }],
+    };
+    expect(isSensitive('browser_click', { target: 'e1' }, observation)).toBe(true);
+  });
+
+  it('requires approval when page text exposes card or payment context', () => {
+    const observation = { url: 'https://shop.example/order', visibleText: 'Enter your card number to pay' };
+    expect(isSensitive('browser_click', { target: 'e2' }, observation)).toBe(true);
+  });
+
   it('does not treat Phase 2/3 tools as sensitive', () => {
     process.env.HUMAN_APPROVAL_REQUIRED = 'true';
     expect(isSensitive('save_prospect', { businessName: 'x' })).toBe(false);

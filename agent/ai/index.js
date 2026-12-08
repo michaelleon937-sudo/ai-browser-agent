@@ -574,15 +574,16 @@ export function isSensitive(tool, args = {}, observation = null) {
   const elements = Array.isArray(observation?.elements) ? observation.elements : [];
   const target = String(args?.target || '').trim();
   const selected = elements.find((element) => element?.ref === target);
-  const targetText = [target, selected?.name, selected?.role, selected?.type].filter(Boolean).join(' ');
-  const pageText = [observation?.url, observation?.title, observation?.visibleText, observation?.textPreview]
+  const elementText = elements.flatMap((element) => [element?.name, element?.role, element?.type, element?.ariaLabel, element?.text, element?.label, element?.value, element?.placeholder]).filter(Boolean).join(' ');
+  const targetText = [target, selected?.name, selected?.role, selected?.type, selected?.ariaLabel, selected?.text, selected?.label, selected?.value, selected?.placeholder].filter(Boolean).join(' ');
+  const pageText = [observation?.url, observation?.title, observation?.visibleText, observation?.textPreview, elementText]
     .filter(Boolean).join(' ');
 
   if (tool === 'browser_click') {
     if (!observation) return true;
     if (HIGH_IMPACT_ACTION.test(targetText) || HIGH_IMPACT_PAGE.test(pageText)) return true;
     if (!/^e\d+$/.test(target) && elements.some((element) =>
-      HIGH_IMPACT_ACTION.test([element?.name, element?.role, element?.type].filter(Boolean).join(' ')))) return true;
+      HIGH_IMPACT_ACTION.test([element?.name, element?.role, element?.type, element?.ariaLabel, element?.text, element?.label, element?.value, element?.placeholder].filter(Boolean).join(' ')))) return true;
     return false;
   }
 

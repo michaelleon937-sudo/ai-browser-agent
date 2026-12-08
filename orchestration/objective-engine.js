@@ -468,7 +468,9 @@ export async function runObjective(input = {}, options = {}) {
   const graph = await runTaskGraph({
     tasks: executionPlan.steps,
     concurrency: options.maxConcurrency ?? 3,
-    maxRetries: options.maxRetries ?? 0,
+    maxRetries: options.maxRetries ?? 1,
+    retryBaseDelayMs: options.retryBaseDelayMs ?? 250,
+    retryMaxDelayMs: options.retryMaxDelayMs ?? 5000,
     agentConcurrency,
     resumeFrom,
     approvedTaskIds: input.approvedStepIds || [],
