@@ -336,13 +336,24 @@ export async function runObjective(input = {}, options = {}) {
   if (!validation.ok) throw new Error(validation.reason);
 
   const registry = options.registry || defaultRegistry;
+  const registryForStep = (step) => {
+    if (step.tool === 'supervisor.capabilities' || registry.resolve({ capability: defs[step.tool].capability, tool: step.tool })) return registry;
+    if (step.tool === 'quality.verify') return defaultRegistry;
+    return registry;
+  };
+  const qaAgentId = defaultRegistry.resolve({ capability: 'qa', tool: 'quality.verify' });
+  const registeredSpecialists = registry.list();
+  const qaSpecialist = defaultRegistry.list().find((agent) => agent.id === qaAgentId);
+  const executionSpecialists = registeredSpecialists.some((agent) => agent.id === qaAgentId)
+    ? registeredSpecialists
+    : [...registeredSpecialists, qaSpecialist].filter(Boolean);
   const executionPlan = {
     ...plan,
     steps: plan.steps.map((step) => ({
       ...step,
       agentId: step.tool === 'supervisor.capabilities'
         ? 'supervisor'
-        : registry.resolve({ capability: defs[step.tool].capability, tool: step.tool }),
+        : registryForStep(step).resolve({ capability: defs[step.tool].capability, tool: step.tool }),
     })),
   };
   const unassigned = executionPlan.steps.find((step) => step.tool !== 'supervisor.capabilities' && !step.agentId);
@@ -352,7 +363,7 @@ export async function runObjective(input = {}, options = {}) {
     steps: executionPlan.steps,
     agentAssignments: executionPlan.steps.map(({ id, tool, capability, agentId }) => ({ id, tool, capability, agentId })),
   };
-  const agentConcurrency = Object.fromEntries(registry.list().map((agent) => [agent.id, agent.maxConcurrent]));
+  const agentConcurrency = Object.fromEntries(executionSpecialists.map((agent) => [agent.id, agent.maxConcurrent]));
   const checkpoint = async (snapshot) => {
     await persistTaskCheckpoint(input.taskId, { planId: plan.planId, plan: effectivePlan, ...snapshot });
     if (typeof options.onCheckpoint === 'function') await options.onCheckpoint(snapshot);
@@ -373,19 +384,20 @@ export async function runObjective(input = {}, options = {}) {
         return {
           ok: true,
           capabilities: Object.values(CAPABILITIES),
-          specialists: registry.list(),
+          specialists: executionSpecialists,
           selected: selectCapabilities({ goal: plan.objective, requestedService: plan.objective }),
         };
       }
       const definition = defs[step.tool];
-      const agentId = registry.resolve({ capability: definition.capability, tool: step.tool });
+      const stepRegistry = registryForStep(step);
+      const agentId = stepRegistry.resolve({ capability: definition.capability, tool: step.tool });
       if (!agentId) throw new Error(`No authorized specialist registered for ${step.tool}`);
       const args = { ...(step.args || {}) };
       if (step.tool === 'client.whatsapp_presentation' && !args.prospectId) {
         const prior = Object.values(context.dependencies || {}).find((value) => value?.client?.id);
         if (prior?.client?.id) args.prospectId = prior.client.id;
       }
-      const result = await registry.execute(agentId, step.tool, args, {
+      const result = await stepRegistry.execute(agentId, step.tool, args, {
         objective: plan.objective,
         planId: plan.planId,
         dependencies: context.dependencies,
@@ -447,7 +459,7 @@ export async function runObjective(input = {}, options = {}) {
       startedAt: graph.startedAt,
       finishedAt: graph.finishedAt,
     },
-    specialists: registry.list(),
+    specialists: executionSpecialists,
     nextAction: status === 'AWAITING_APPROVAL' ? 'Human approval is required before the gated action can proceed.'
       : status === 'FAILED' ? 'Inspect the failed specialist result, repair the cause, and resume from the last checkpoint.'
         : status === 'BLOCKED' || status === 'PARTIALLY_COMPLETED' ? 'Resolve the failed dependency and resume the remaining task graph.'
