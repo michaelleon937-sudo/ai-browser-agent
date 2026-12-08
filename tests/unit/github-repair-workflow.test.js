@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,7 +12,7 @@ process.env.GITHUB_OWNER = 'example-owner';
 process.env.GITHUB_REPO = 'example-repo';
 process.env.GITHUB_DEFAULT_BRANCH = 'master';
 
-const { createRepairBranch, createPullRequest, runTests, modifyFile } = await import('../../control/tools/github.js');
+const { createRepairBranch, createPullRequest, runTests, modifyFile, getTestResults } = await import('../../control/tools/github.js');
 
 function response(body, status = 200) {
   return {
@@ -36,8 +36,14 @@ describe('safe GitHub repair workflow', () => {
     expect(isAllowedTool('github.get_test_results')).toBe(true);
     expect(isMutatingTool('github.get_test_results')).toBe(false);
   });
+
   it('requires approval before creating a repair branch', async () => {
     await expect(createRepairBranch({ branch: 'repair/fix-one' })).rejects.toMatchObject({ status: 403 });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('requires a deterministic repair branch name', async () => {
+    await expect(createRepairBranch({ approved: true })).rejects.toMatchObject({ status: 400 });
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -48,11 +54,22 @@ describe('safe GitHub repair workflow', () => {
       .mockResolvedValueOnce(response({ ref: 'refs/heads/repair/fix-one', object: { sha: 'branch-sha' } }));
 
     const result = await createRepairBranch({ branch: 'repair/fix-one', approved: true });
-    expect(result).toMatchObject({ ok: true, created: true, branch: 'repair/fix-one', baseBranch: 'master', baseSha: 'base-sha' });
+    expect(result).toMatchObject({ ok: true, created: true, reused: false, branch: 'repair/fix-one', baseBranch: 'master', baseSha: 'base-sha' });
     expect(fetch).toHaveBeenNthCalledWith(3, expect.stringContaining('/git/refs'), expect.objectContaining({
       method: 'POST',
       body: JSON.stringify({ ref: 'refs/heads/repair/fix-one', sha: 'base-sha' }),
     }));
+  });
+
+  it('reuses an existing repair branch after a duplicate-create response', async () => {
+    fetch
+      .mockResolvedValueOnce(response({ default_branch: 'master', full_name: 'example-owner/example-repo' }))
+      .mockResolvedValueOnce(response({ object: { sha: 'base-sha' } }))
+      .mockResolvedValueOnce(response({ message: 'Reference already exists' }, 422))
+      .mockResolvedValueOnce(response({ object: { sha: 'existing-head-sha' } }));
+    const result = await createRepairBranch({ branch: 'repair/fix-one', approved: true });
+    expect(result).toMatchObject({ ok: true, created: false, reused: true, branch: 'repair/fix-one', headSha: 'existing-head-sha' });
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
   it('rejects attempts to base repair branches on a non-default branch', async () => {
@@ -86,38 +103,60 @@ describe('safe GitHub repair workflow', () => {
   it('requires approval and a repair branch before dispatching CI', async () => {
     await expect(runTests({ ref: 'master' })).rejects.toMatchObject({ status: 403 });
     await expect(runTests({ ref: 'repair/fix-one' })).rejects.toMatchObject({ status: 403 });
-    fetch.mockResolvedValueOnce(response(null, 204));
+    fetch
+      .mockResolvedValueOnce(response({ object: { sha: 'head-sha' } }))
+      .mockResolvedValueOnce(response({ workflow_runs: [] }))
+      .mockResolvedValueOnce(response(null, 204));
     const result = await runTests({ ref: 'repair/fix-one', approved: true });
-    expect(result).toMatchObject({ dispatched: true, ref: 'repair/fix-one' });
+    expect(result).toMatchObject({ dispatched: true, reused: false, ref: 'repair/fix-one', headSha: 'head-sha' });
   });
 
-  it('returns a dispatch timestamp so the agent can poll only the new branch run', async () => {
-    fetch.mockResolvedValueOnce(response(null, 204));
+  it('returns the exact commit SHA and dispatch timestamp for CI polling', async () => {
+    fetch
+      .mockResolvedValueOnce(response({ object: { sha: 'head-sha' } }))
+      .mockResolvedValueOnce(response({ workflow_runs: [] }))
+      .mockResolvedValueOnce(response(null, 204));
     const result = await runTests({ ref: 'repair/fix-one', approved: true });
     expect(result.dispatchedAt).toBeTruthy();
     expect(result.ref).toBe('repair/fix-one');
+    expect(result.headSha).toBe('head-sha');
+  });
+
+  it('reuses an in-progress Verify run for the exact repair commit', async () => {
+    fetch
+      .mockResolvedValueOnce(response({ object: { sha: 'head-sha' } }))
+      .mockResolvedValueOnce(response({ workflow_runs: [{ id: 77, event: 'workflow_dispatch', head_branch: 'repair/fix-one', head_sha: 'head-sha', status: 'in_progress', created_at: new Date().toISOString(), html_url: 'https://github.com/owner/repo/actions/runs/77' }] }));
+    const result = await runTests({ ref: 'repair/fix-one', approved: true });
+    expect(result).toMatchObject({ ok: true, dispatched: false, reused: true, runId: 77, headSha: 'head-sha' });
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it('polls the matching repair branch and requires a successful conclusion when requested', async () => {
     fetch
-      .mockResolvedValueOnce(response({ workflow_runs: [{ id: 99, status: 'completed', conclusion: 'success', head_branch: 'repair/fix-one', created_at: '2026-12-07T00:00:00Z', html_url: 'https://example.test/run/99' }] }))
+      .mockResolvedValueOnce(response({ workflow_runs: [{ id: 99, status: 'completed', conclusion: 'success', head_branch: 'repair/fix-one', head_sha: 'head-sha', created_at: '2026-12-07T00:00:00Z', html_url: 'https://example.test/run/99' }] }))
       .mockResolvedValueOnce(response({ jobs: [{ id: 1, name: 'Verify', status: 'completed', conclusion: 'success' }] }));
-    const result = await (await import('../../control/tools/github.js')).getTestResults({ ref: 'repair/fix-one', after: '2026-12-06T00:00:00Z', requireSuccess: true });
-    expect(result.latest).toMatchObject({ id: 99, headBranch: 'repair/fix-one', conclusion: 'success' });
+    const result = await getTestResults({ ref: 'repair/fix-one', after: '2026-12-06T00:00:00Z', headSha: 'head-sha', requireSuccess: true });
+    expect(result.latest).toMatchObject({ id: 99, headBranch: 'repair/fix-one', headSha: 'head-sha', conclusion: 'success' });
     expect(result.jobs[0].conclusion).toBe('success');
     expect(fetch.mock.calls[0][0]).toContain('branch=repair%2Ffix-one');
   });
 
   it('fails closed when required CI has not concluded successfully', async () => {
     fetch.mockResolvedValueOnce(response({ workflow_runs: [{ id: 100, status: 'in_progress', conclusion: null, head_branch: 'repair/fix-one', created_at: new Date().toISOString() }] }));
-    await expect((await import('../../control/tools/github.js')).getTestResults({ ref: 'repair/fix-one', requireSuccess: true }))
-      .rejects.toMatchObject({ status: 409 });
+    await expect(getTestResults({ ref: 'repair/fix-one', requireSuccess: true })).rejects.toMatchObject({ status: 409 });
   });
 
   it('does not swallow non-404 GitHub errors when reading the target file SHA', async () => {
     fetch.mockResolvedValueOnce(response({ message: 'forbidden' }, 403));
     await expect(modifyFile({ branch: 'repair/fix-one', path: 'src/index.js', content: 'x', message: 'fix', approved: true }))
       .rejects.toMatchObject({ status: 403 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not create a duplicate commit when file content is unchanged', async () => {
+    fetch.mockResolvedValueOnce(response({ sha: 'blob-sha', encoding: 'base64', content: Buffer.from('same content', 'utf8').toString('base64'), html_url: 'https://github.com/example-owner/example-repo/blob/repair/fix-one/file.txt' }));
+    const result = await modifyFile({ branch: 'repair/fix-one', path: 'file.txt', content: 'same content', message: 'No-op update', approved: true });
+    expect(result).toMatchObject({ ok: true, unchanged: true, contentSha: 'blob-sha' });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 });
