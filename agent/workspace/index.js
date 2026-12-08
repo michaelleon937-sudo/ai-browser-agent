@@ -322,8 +322,13 @@ export async function runWorkspaceCheck({ check, file } = {}, { execFileImpl = e
   }
 
   if (name === 'git-diff') {
-    if (!fs.existsSync(path.join(root, '.git'))) {
-      return { ok: false, status: 'BLOCKED', reason: 'NOT_A_GIT_REPOSITORY', check: name };
+    let gitStat;
+    try { gitStat = fs.lstatSync(path.join(root, '.git')); } catch (error) {
+      if (error.code === 'ENOENT') return { ok: false, status: 'BLOCKED', reason: 'NOT_A_GIT_REPOSITORY', check: name };
+      throw error;
+    }
+    if (gitStat.isSymbolicLink() || (!gitStat.isDirectory() && !gitStat.isFile())) {
+      throw new Error('Workspace .git entry must not be a symlink');
     }
     const result = await runProcess('git', ['diff', '--check'], {
       cwd: root, env, timeoutMs, execFileImpl,
@@ -353,8 +358,15 @@ export async function runWorkspaceCheck({ check, file } = {}, { execFileImpl = e
     };
   }
 
-  const packagePath = path.join(root, 'package.json');
-  if (!fs.existsSync(packagePath)) throw new Error('Workspace has no package.json');
+  const { target: packagePath } = resolveWorkspacePath('package.json');
+  let packageStat;
+  try { packageStat = fs.lstatSync(packagePath); } catch (error) {
+    if (error.code === 'ENOENT') throw new Error('Workspace has no package.json');
+    throw error;
+  }
+  if (packageStat.isSymbolicLink() || !packageStat.isFile()) {
+    throw new Error('Workspace package.json must be a regular file, not a symlink');
+  }
   const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
   const scripts = packageJson.scripts || {};
   if (typeof scripts[scriptName] !== 'string' || !scripts[scriptName].trim()) {

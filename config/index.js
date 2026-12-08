@@ -116,7 +116,7 @@ export const config = {
   },
 
   workspace: {
-    root: process.env.WORKSPACE_ROOT || path.join(DATA_DIR, 'workspaces'),
+    root: path.resolve(process.env.WORKSPACE_ROOT || path.join(DATA_DIR, 'workspaces')),
     maxFileBytes: num(process.env.WORKSPACE_MAX_FILE_BYTES, 256 * 1024),
     maxFiles: num(process.env.WORKSPACE_MAX_FILES, 500),
     maxSearchResults: num(process.env.WORKSPACE_MAX_SEARCH_RESULTS, 50),
@@ -177,6 +177,12 @@ export function validate() {
   }
   if (!Number.isInteger(config.workspace.checkTimeoutMs) || config.workspace.checkTimeoutMs < 1000 || config.workspace.checkTimeoutMs > 300000) {
     problems.push('WORKSPACE_CHECK_TIMEOUT_MS must be between 1000 and 300000');
+  }
+  if (!Number.isInteger(config.workspace.maxFiles) || config.workspace.maxFiles < 1 || config.workspace.maxFiles > 2000) {
+    problems.push('WORKSPACE_MAX_FILES must be between 1 and 2000');
+  }
+  if (!Number.isInteger(config.workspace.maxSearchResults) || config.workspace.maxSearchResults < 1 || config.workspace.maxSearchResults > 50) {
+    problems.push('WORKSPACE_MAX_SEARCH_RESULTS must be between 1 and 50');
   }
   const stubAllowed = String(config.env || 'production').toLowerCase() === 'test' ||
     (String(config.env || 'production').toLowerCase() !== 'production' && process.env.AI_ALLOW_STUB === 'true');
