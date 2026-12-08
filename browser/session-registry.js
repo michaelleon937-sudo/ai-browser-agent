@@ -10,7 +10,7 @@ import { config } from '../config/index.js';
 import { isValidTenantId, isValidTaskId } from './tenant-context.js';
 
 const sessions = new Map(); // composite session key -> session
-const creatingSessions = new Map(); // composite session key -> pending creation
+const creatingSessions = new Map(); // composite session key -> creation record
 const waiters = [];
 let sweeper = null;
 let activeSlots = 0;
@@ -24,7 +24,6 @@ function sessionKeyFor(tenantId, taskId) {
 function profileDirFor(tenantId, taskId) {
   if (!isValidTenantId(tenantId)) throw new Error('A valid tenant id is required for browser profile paths.');
   if (taskId != null && !isValidTaskId(taskId)) throw new Error('Invalid task id for browser profile paths.');
-  // Preserve the historical profile for direct, unscoped legacy browser use.
   if (tenantId === 'legacy' && !taskId) return config.browser.userDataDir;
   if (tenantId === 'legacy') return path.join(config.browser.userDataDir, 'tasks', taskId);
   const tenantRoot = path.join(config.browser.userDataDir, 'tenants', tenantId);
@@ -45,11 +44,15 @@ function startSweeper() {
 }
 
 function releaseSlot() {
-  // Transfer the held slot directly to the next waiter. Do not decrement the
-  // counter during transfer: the waiting context immediately owns this slot.
-  const next = waiters.shift();
-  if (next) {
-    next();
+  while (waiters.length) {
+    const waiter = waiters.shift();
+    waiter.creation.waiter = null;
+    if (waiter.creation.cancelled) {
+      waiter.reject(new Error('Browser session creation cancelled.'));
+      continue;
+    }
+    waiter.creation.holdsSlot = true;
+    waiter.resolve();
     return;
   }
   activeSlots = Math.max(0, activeSlots - 1);
@@ -63,10 +66,41 @@ function tryAcquireSlot() {
   return false;
 }
 
-async function waitForSlot() {
-  if (tryAcquireSlot()) return;
-  await new Promise((resolve) => waiters.push(resolve));
-  // releaseSlot transfers the slot; activeSlots is already correct.
+function releaseCreationSlot(creation) {
+  if (!creation.holdsSlot) return;
+  creation.holdsSlot = false;
+  releaseSlot();
+}
+
+async function waitForSlot(creation) {
+  if (creation.cancelled) throw new Error('Browser session creation cancelled.');
+  if (tryAcquireSlot()) {
+    creation.holdsSlot = true;
+    return;
+  }
+  await new Promise((resolve, reject) => {
+    const waiter = { creation, resolve, reject };
+    creation.waiter = waiter;
+    waiters.push(waiter);
+  });
+  if (creation.cancelled) {
+    releaseCreationSlot(creation);
+    throw new Error('Browser session creation cancelled.');
+  }
+}
+
+function cancelPendingCreation(key) {
+  const creation = creatingSessions.get(key);
+  if (!creation) return null;
+  creation.cancelled = true;
+  if (creation.waiter) {
+    const index = waiters.indexOf(creation.waiter);
+    if (index >= 0) waiters.splice(index, 1);
+    const waiter = creation.waiter;
+    creation.waiter = null;
+    waiter.reject(new Error('Browser session creation cancelled.'));
+  }
+  return creation;
 }
 
 async function closeSession(key) {
@@ -83,8 +117,13 @@ async function closeSession(key) {
   }
 }
 
-async function createSession(tenantId, taskId, key) {
-  await waitForSlot();
+async function createSession(tenantId, taskId, key, creation) {
+  await waitForSlot(creation);
+  if (creation.cancelled) {
+    releaseCreationSlot(creation);
+    throw new Error('Browser session creation cancelled.');
+  }
+
   const dir = profileDirFor(tenantId, taskId);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   try { fs.chmodSync(dir, 0o700); } catch {}
@@ -105,8 +144,14 @@ async function createSession(tenantId, taskId, key) {
       timeout: config.browser.launchTimeoutMs,
     });
   } catch (err) {
-    releaseSlot();
+    releaseCreationSlot(creation);
     throw err;
+  }
+
+  if (creation.cancelled) {
+    try { await context.close(); } catch {}
+    releaseCreationSlot(creation);
+    throw new Error('Browser session creation cancelled.');
   }
 
   const page = context.pages()[0] || (await context.newPage());
@@ -123,6 +168,7 @@ async function createSession(tenantId, taskId, key) {
     idleTimer: null,
     holdsSlot: true,
   };
+  creation.holdsSlot = false;
   sessions.set(key, session);
 
   context.on('close', () => {
@@ -144,18 +190,19 @@ async function getOrCreateSession(tenantId, taskId) {
   const existing = sessions.get(key);
   if (existing) return existing;
   const pending = creatingSessions.get(key);
-  if (pending) return pending;
+  if (pending) return pending.promise;
 
-  const promise = createSession(tenantId, taskId, key)
-    .finally(() => creatingSessions.delete(key));
-  creatingSessions.set(key, promise);
+  const creation = { cancelled: false, waiter: null, holdsSlot: false, promise: null };
+  const promise = createSession(tenantId, taskId, key, creation)
+    .finally(() => {
+      if (creatingSessions.get(key) === creation) creatingSessions.delete(key);
+    });
+  creation.promise = promise;
+  creatingSessions.set(key, creation);
   return promise;
 }
 
-/**
- * Run fn against a tenant's default context or a task-specific context.
- * A tenant-scoped call never falls back to the process-wide legacy page.
- */
+/** Run fn against a tenant's default context or a task-specific context. */
 export async function withTenantPage(tenantId, fn, { taskId } = {}) {
   if (typeof fn !== 'function') throw new TypeError('withTenantPage requires a callback');
   const key = sessionKeyFor(tenantId, taskId);
@@ -199,18 +246,37 @@ export function listSessions() {
 }
 
 export async function closeTask(tenantId, taskId) {
-  await closeSession(sessionKeyFor(tenantId, taskId));
+  const key = sessionKeyFor(tenantId, taskId);
+  const pending = cancelPendingCreation(key);
+  await closeSession(key);
+  if (pending?.promise) await pending.promise.catch(() => {});
+  await closeSession(key);
 }
 
 export async function closeTenant(tenantId) {
   if (!isValidTenantId(tenantId)) throw new Error('A valid tenant id is required to close browser sessions.');
-  const keys = [...sessions.entries()]
+  const prefix = tenantId + '::';
+  const pending = [...creatingSessions.keys()]
+    .filter((key) => key.startsWith(prefix))
+    .map((key) => cancelPendingCreation(key))
+    .filter(Boolean);
+
+  await Promise.all([...sessions.entries()]
     .filter(([, session]) => session.tenantId === tenantId)
-    .map(([key]) => key);
-  await Promise.all(keys.map((key) => closeSession(key)));
+    .map(([key]) => closeSession(key)));
+  await Promise.all(pending.map((creation) => creation.promise?.catch(() => {})));
+  await Promise.all([...sessions.entries()]
+    .filter(([, session]) => session.tenantId === tenantId)
+    .map(([key]) => closeSession(key)));
 }
 
 export async function closeAll() {
+  const pending = [...creatingSessions.keys()]
+    .map((key) => cancelPendingCreation(key))
+    .filter(Boolean);
+
+  await Promise.all([...sessions.keys()].map((key) => closeSession(key)));
+  await Promise.all(pending.map((creation) => creation.promise?.catch(() => {})));
   await Promise.all([...sessions.keys()].map((key) => closeSession(key)));
   if (sweeper) {
     clearInterval(sweeper);

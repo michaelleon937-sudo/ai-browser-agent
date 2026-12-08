@@ -25,25 +25,47 @@ import {
 } from './workspace/index.js';
 import { randomUUID } from 'node:crypto';
 import { currentTenantId, withTenant, withTask } from '../browser/tenant-context.js';
+import { buildSupervisorObjectiveInput } from '../orchestration/supervisor-approval.js';
+import { resolveAgentTaskContext } from './task-context.js';
+import { runObjective, buildObjectivePlanFromProposal, listDefaultSpecialists } from '../orchestration/objective-engine.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const activeRunControllers = new Map();
+
+export function cancelRun(runId) {
+  const key = String(runId || '');
+  const run = runs.requestCancel(key);
+  if (!run || run.status !== 'cancelling') return { cancelled: false, reason: run ? 'run_not_active' : 'run_not_found', runId: key };
+  const controller = activeRunControllers.get(key);
+  if (controller && !controller.signal.aborted) controller.abort();
+  return { cancelled: true, alreadyRequested: Boolean(controller?.signal.aborted), runId: key };
+}
 
 async function runAgentInternal({ taskId, goal: providedGoal, onEvent, runId: providedRunId } = {}) {
-  const task = taskId ? tasks.get(taskId) : null;
-  const goal = providedGoal || task?.goal;
-  if (!goal) throw new Error('runAgent requires either taskId or goal');
-
-  let run;
-  if (providedRunId) run = runs.get(providedRunId);
-  else if (task) run = runs.start({ taskId: task.id });
-  else run = runs.start({ taskId: 'ad-hoc' });
+  const { task, goal, existingRun } = resolveAgentTaskContext({
+    taskId,
+    goal: providedGoal,
+    runId: providedRunId,
+    tasksStore: tasks,
+    runsStore: runs,
+  });
+  const run = existingRun || runs.start({ taskId: task.id });
   if (!run) throw new Error('Failed to start run');
+  const runKey = String(run.id);
+  if (activeRunControllers.has(runKey)) throw new Error('run is already active in this process');
+  const abortController = new AbortController();
+  activeRunControllers.set(runKey, abortController);
+  const signal = abortController.signal;
+  const cancellationPoll = setInterval(() => {
+    try { if (runs.get(run.id)?.status === 'cancelling' && !signal.aborted) abortController.abort(); } catch {}
+  }, 250);
+  cancellationPoll.unref?.();
 
   if (task) tasks.setStatus(task.id, 'running', { lastRunAt: new Date().toISOString() });
 
   const event = typeof onEvent === 'function' ? onEvent : () => {};
   const startedAt = Date.now();
-  const provider = getProvider();
+  let provider;
   const maxSteps = resolveAgentMaxSteps(task, goal);
 
   const state = {
@@ -56,7 +78,9 @@ async function runAgentInternal({ taskId, goal: providedGoal, onEvent, runId: pr
   event({ type: 'run_start', runId: run.id, taskId: task?.id, goal });
 
   try {
+    provider = getProvider();
     while (true) {
+      if (signal.aborted) { state.finished = true; state.finalStatus = 'cancelled'; state.finalError = 'Run cancelled by operator'; break; }
       const elapsed = Date.now() - startedAt;
       if (elapsed > config.agent.totalTimeoutMs) throw new Error(`Total timeout exceeded (${config.agent.totalTimeoutMs} ms)`);
       if (state.steps.length >= maxSteps) throw new Error(`Max steps exceeded (${maxSteps})`);
@@ -85,6 +109,7 @@ async function runAgentInternal({ taskId, goal: providedGoal, onEvent, runId: pr
         continue;
       }
 
+      if (signal.aborted) { state.finished = true; state.finalStatus = 'cancelled'; state.finalError = 'Run cancelled by operator'; break; }
       let { action, done } = next || {};
       if (!action || !action.tool) throw new Error('AI provider returned empty action');
 
@@ -138,7 +163,7 @@ async function runAgentInternal({ taskId, goal: providedGoal, onEvent, runId: pr
         const reason = !result
           ? 'Completion rejected: task_complete requires a non-empty result.'
           : !evidencePresent
-            ? 'Completion rejected: no successful tool execution with a non-empty observation was recorded.'
+            ? 'Completion rejected: the latest operation did not produce successful evidence, or the latest supervisor objective did not complete with a PASSED QA gate.'
             : null;
         const stepRow = steps.create({ runId: run.id, seq: state.steps.length + 1, action, reasoning: action.reasoning });
         steps.start(stepRow.id);
@@ -161,12 +186,21 @@ async function runAgentInternal({ taskId, goal: providedGoal, onEvent, runId: pr
         break;
       }
 
-      if (isSensitive(action.tool, action.args)) {
+      let humanApproved = false;
+      if (isSensitive(action.tool, action.args, state.pendingObservation)) {
         const approval = await enqueueApproval({ runId: run.id, tool: action.tool, args: action.args, reasoning: action.reasoning, goal });
         event({ type: 'awaiting_approval', approvalId: approval.id, tool: action.tool });
         runs.finish(run.id, { status: 'awaiting_approval' });
         if (task) tasks.setStatus(task.id, 'awaiting_approval');
-        const decision = await awaitApproval(approval.id);
+        const decision = await awaitApproval(approval.id, { signal });
+        if (decision === 'cancelled') {
+          const stepRow = steps.create({ runId: run.id, seq: state.steps.length + 1, action, reasoning: action.reasoning });
+          steps.start(stepRow.id);
+          steps.finish(stepRow.id, { status: 'cancelled', errorMessage: 'Run cancelled while awaiting approval' });
+          state.steps.push({ tool: action.tool, action, status: 'cancelled', errorMessage: 'Run cancelled while awaiting approval' });
+          state.finished = true; state.finalStatus = 'cancelled'; state.finalError = 'Run cancelled while awaiting approval';
+          break;
+        }
         if (decision !== 'approve') {
           const stepRow = steps.create({ runId: run.id, seq: state.steps.length + 1, action, reasoning: action.reasoning });
           steps.start(stepRow.id);
@@ -174,17 +208,27 @@ async function runAgentInternal({ taskId, goal: providedGoal, onEvent, runId: pr
           state.finished = true; state.finalStatus = 'failed'; state.finalError = `Human denied approval: ${decision}`;
           break;
         }
+        humanApproved = true;
       }
 
       const stepRow = steps.create({ runId: run.id, seq: state.steps.length + 1, action, reasoning: action.reasoning });
       steps.start(stepRow.id);
       event({ type: 'step_start', stepId: stepRow.id, tool: action.tool });
 
+      const isSupervisorObjective = action.tool === 'supervisor_execute_objective';
       const execResult = await executeWithRetry(action, {
-        stepId: stepRow.id, stepTimeoutMs: config.agent.stepTimeoutMs,
-        maxRetries: config.agent.maxRetriesPerStep, context: { taskId: task?.id, runId: run.id },
+        stepId: stepRow.id,
+        stepTimeoutMs: isSupervisorObjective ? config.agent.totalTimeoutMs : config.agent.stepTimeoutMs,
+        maxRetries: isSupervisorObjective ? 0 : config.agent.maxRetriesPerStep,
+        context: { taskId: task?.id, runId: run.id, humanApproved, signal },
       });
 
+      if (signal.aborted && !execResult.ok) {
+        steps.finish(stepRow.id, { status: 'cancelled', errorMessage: 'Run cancelled by operator' });
+        state.steps.push({ tool: action.tool, action, status: 'cancelled', errorMessage: 'Run cancelled by operator' });
+        state.finished = true; state.finalStatus = 'cancelled'; state.finalError = 'Run cancelled by operator';
+        break;
+      }
       if (execResult.ok) {
         let observation = execResult.observation;
         if (action.tool === 'browser_navigate' && observation) {
@@ -197,8 +241,12 @@ async function runAgentInternal({ taskId, goal: providedGoal, onEvent, runId: pr
           state.observations.push(observation);
           if (state.observations.length > 4) state.observations.shift();
         }
-        if (action.tool === 'browser_navigate' && observation?.elements) {
-          state.pendingObservation = observation;
+        if (['browser_navigate', 'browser_snapshot'].includes(action.tool)) {
+          state.pendingObservation = observation?.elements ? observation : null;
+        } else if (['browser_click', 'browser_hover', 'browser_type', 'browser_fill', 'browser_select_option', 'browser_press', 'browser_upload_file', 'browser_drag', 'browser_evaluate'].includes(action.tool)) {
+          // Element refs are invalidated after DOM-mutating browser actions.
+          // A fresh snapshot is required before the next unapproved click.
+          state.pendingObservation = null;
         }
       } else {
         steps.finish(stepRow.id, { status: 'failed', errorMessage: execResult.error });
@@ -228,9 +276,20 @@ async function runAgentInternal({ taskId, goal: providedGoal, onEvent, runId: pr
       if (task) tasks.setStatus(task.id, 'failed', { lastStatus: 'failed', lastRunAt: new Date().toISOString(), errorMessage: state.finalError });
       notify({ level: 'error', subject: `Task failed: ${task?.name || goal.slice(0, 40)}`, body: state.finalError || '' });
     }
+    if (state.finalStatus === 'cancelled') {
+      runs.finish(run.id, { status: 'cancelled', errorMessage: state.finalError || 'Run cancelled by operator' });
+      if (task) tasks.setStatus(task.id, 'cancelled', { lastStatus: 'cancelled', lastRunAt: new Date().toISOString(), errorMessage: state.finalError || 'Run cancelled by operator' });
+    }
     event({ type: 'run_end', runId: run.id, status: state.finalStatus });
     return { runId: run.id, status: state.finalStatus, result: state.finalResult, error: state.finalError };
   } catch (err) {
+    if (signal.aborted) {
+      const message = 'Run cancelled by operator';
+      runs.finish(run.id, { status: 'cancelled', errorMessage: message });
+      if (task) tasks.setStatus(task.id, 'cancelled', { lastStatus: 'cancelled', lastRunAt: new Date().toISOString(), errorMessage: message });
+      event({ type: 'run_end', runId: run.id, status: 'cancelled' });
+      return { runId: run.id, status: 'cancelled', error: message };
+    }
     dbErrors.record({ runId: run.id, level: 'fatal', message: err.message, stack: err.stack });
     runs.finish(run.id, { status: 'failed', errorMessage: err.message });
     if (task) tasks.setStatus(task.id, 'failed', { lastStatus: 'failed', lastRunAt: new Date().toISOString(), errorMessage: err.message });
@@ -238,8 +297,30 @@ async function runAgentInternal({ taskId, goal: providedGoal, onEvent, runId: pr
     event({ type: 'run_end', runId: run.id, status: 'failed', error: err.message });
     return { runId: run.id, status: 'failed', error: err.message };
   } finally {
+    clearInterval(cancellationPoll);
+    activeRunControllers.delete(runKey);
     runs.bumpSteps(run.id, { total: state.steps.length, done: state.steps.length, retries: state.retriesTotal });
   }
+}
+
+/**
+ * Run every agent execution inside a tenant + unique task/run browser scope.
+ * A task's browser profile is never shared with another task or concurrent run.
+ * The context is closed when the run finishes, including failure paths.
+ */
+export async function runAgent(options = {}) {
+  const tenantId = currentTenantId() || LEGACY_TENANT;
+  const taskPart = String(options.taskId || 'ad-hoc');
+  const runPart = String(options.runId || randomUUID());
+  const browserTaskScope = taskPart + '.' + runPart;
+
+  return withTenant(tenantId, () => withTask(browserTaskScope, async () => {
+    try {
+      return await runAgentInternal(options);
+    } finally {
+      try { await browser.close(); } catch {}
+    }
+  }));
 }
 
 async function observeLight() {
@@ -610,6 +691,7 @@ export function classifyError(message) {
 async function executeWithRetry(action, { stepTimeoutMs, maxRetries, context }) {
   let lastErr = null;
   for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+    if (context.signal?.aborted) { lastErr = new Error('Run cancelled by operator'); break; }
     try {
       const observation = await withTimeout(executeAction(action, context), stepTimeoutMs);
       return { ok: true, observation };
@@ -628,7 +710,7 @@ function withTimeout(promise, ms) {
   const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Step timed out after ${ms} ms`)), ms); });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
-async function executeAction(action, context = {}) {
+export async function executeAction(action, context = {}) {
   const { tool, args = {} } = action;
   switch (tool) {
     case 'browser_navigate': {
@@ -779,7 +861,31 @@ async function executeAction(action, context = {}) {
       });
       proposals.markReady(saved.id);
       opportunities.updateOpportunity(args.opportunityId, { status: 'AWAITING_APPROVAL' });
-      return { success: true, proposalId: saved.id, status: 'AWAITING_APPROVAL' };
+      return { success: true, proposalId: saved.id, opportunityId: args.opportunityId, sampleId: args.sampleId, status: 'READY', opportunityStatus: 'AWAITING_APPROVAL' };
+    }
+    case 'supervisor_get_capabilities': {
+      return { ok: true, specialists: listDefaultSpecialists() };
+    }
+    case 'supervisor_execute_objective': {
+      if (context.humanApproved !== true) throw new Error('Supervisor objective execution requires an explicit human approval');
+      const objectiveInput = buildSupervisorObjectiveInput({ args, context });
+      const plan = objectiveInput.resume ? null : buildObjectivePlanFromProposal({
+        objective: objectiveInput.objective,
+        proposedSteps: objectiveInput.proposedSteps,
+        maxSteps: objectiveInput.maxSteps,
+      });
+      return runObjective({
+        objective: objectiveInput.objective,
+        ...(plan ? { plan } : {}),
+        approvedStepIds: objectiveInput.approvedStepIds,
+        taskId: objectiveInput.taskId,
+        resume: objectiveInput.resume,
+        maxSteps: objectiveInput.maxSteps,
+      }, {
+        maxConcurrency: args.maxConcurrency,
+        maxRetries: args.maxRetries,
+        signal: context.signal,
+      });
     }
     case 'prepare_outreach': {
       // Phase 5A: local draft only — no SMTP, no form submit, no CONTACTED.
@@ -844,25 +950,4 @@ async function executeAction(action, context = {}) {
     default:
       throw new Error(`Tool not implemented in executor: ${tool}`);
   }
-}
-
-
-/**
- * Run every agent execution inside a tenant + unique task/run browser scope.
- * A task's browser profile is never shared with another task or concurrent run.
- * The context is closed when the run finishes, including failure paths.
- */
-export async function runAgent(options = {}) {
-  const tenantId = currentTenantId() || LEGACY_TENANT;
-  const taskPart = String(options.taskId || 'ad-hoc');
-  const runPart = String(options.runId || randomUUID());
-  const browserTaskScope = taskPart + '.' + runPart;
-
-  return withTenant(tenantId, () => withTask(browserTaskScope, async () => {
-    try {
-      return await runAgentInternal(options);
-    } finally {
-      try { await browser.close(); } catch {}
-    }
-  }));
 }

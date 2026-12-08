@@ -271,6 +271,10 @@ export const runs = {
   listRecent({ limit = 50 } = {}) {
     return getDb().prepare('SELECT * FROM runs ORDER BY started_at DESC LIMIT ?').all(limit);
   },
+  requestCancel(id) {
+    getDb().prepare("UPDATE runs SET status = 'cancelling' WHERE id = ? AND status IN ('running', 'awaiting_approval', 'cancelling')").run(id);
+    return runs.get(id);
+  },
   finish(id, { status, result, errorMessage }) {
     getDb().prepare(`
       UPDATE runs SET status = ?, finished_at = ?, result_json = ?, error_message = ?

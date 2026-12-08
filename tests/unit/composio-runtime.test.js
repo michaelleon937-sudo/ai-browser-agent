@@ -46,6 +46,14 @@ describe('Composio runtime adapter', () => {
     expect(options.headers['x-api-key']).toBe('test-key');
   });
 
+  it('keeps runtime status read-only even when the legacy migration flag is set', async () => {
+    process.env.COMPOSIO_MIGRATE_CONNECTIONS = '1';
+    const { composioRuntimeStatus } = await import('../../integrations/composio-runtime.js');
+    const status = await composioRuntimeStatus();
+    expect(status).not.toHaveProperty('connectionMigration');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('denies unknown providers and operations before network access', async () => {
     const { executeComposioOperation } = await import('../../integrations/composio-runtime.js');
     await expect(executeComposioOperation({

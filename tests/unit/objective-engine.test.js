@@ -1,5 +1,5 @@
 import { describe,it,expect } from 'vitest';
-import { classifyObjective,planObjective,validateObjectivePlan,buildObjectivePlanFromProposal } from '../../orchestration/objective-engine.js';
+import { classifyObjective,planObjective,validateObjectivePlan,buildObjectivePlanFromProposal,listDefaultSpecialists,listObjectivePlanningTools } from '../../orchestration/objective-engine.js';
 describe('objective-driven orchestration',()=>{
  it('classifies objectives',()=>{expect(classifyObjective('qualify this prospect and present the best offer')).toBe('CLIENT_REVENUE');expect(classifyObjective('increase revenue and close more sales')).toBe('REVENUE_GROWTH');});
  it('composes existing intelligence in dependency order',()=>{const p=planObjective({objective:'qualify this prospect and present the best offer',prospectId:'p1'});expect(p.steps.map(s=>s.tool)).toEqual(['client.intelligence','client.whatsapp_presentation','revenue.intelligence','quality.verify']);expect(p.steps[1].dependsOn).toContain(p.steps[0].id);expect(p.steps[3].dependsOn).toEqual(p.steps.slice(0,3).map(s=>s.id));expect(validateObjectivePlan(p).ok).toBe(true);});
@@ -170,6 +170,156 @@ describe('model-driven objective planning', () => {
   });
 });
 
+describe('GitHub CI dependency handoff', () => {
+  it('passes a reused workflow run id and exact head SHA into independent CI verification', async () => {
+    const { runObjective } = await import('../../orchestration/objective-engine.js');
+    const { createAgentRegistry } = await import('../../orchestration/agent-registry.js');
+    const calls = [];
+    const registry = createAgentRegistry([{
+      id: 'specialist_software_engineering',
+      capabilities: ['software_engineering'],
+      allowedTools: ['github.create_repair_branch', 'github.modify_file', 'github.run_tests', 'github.get_test_results', 'github.create_pull_request'],
+      requiresApprovalFor: ['github.create_repair_branch', 'github.modify_file', 'github.run_tests', 'github.create_pull_request'],
+      handlers: {
+        'github.create_repair_branch': async (args) => ({ ok: true, branch: args.branch, baseBranch: 'main', headSha: 'base-sha' }),
+        'github.modify_file': async (args) => ({ ok: true, branch: args.branch, path: args.path, sha: 'edit-sha' }),
+        'github.run_tests': async (args) => ({ ok: true, dispatched: false, reused: true, workflow: 'verify.yml', ref: args.ref, headSha: 'head-sha', runId: 77, dispatchedAt: '2026-12-07T00:00:00.000Z' }),
+        'github.get_test_results': async (args) => {
+          calls.push(args);
+          return { ok: true, run: { id: args.runId, status: 'completed', conclusion: 'success', headBranch: args.ref, headSha: args.headSha }, jobs: [] };
+        },
+        'github.create_pull_request': async (args) => ({ ok: true, draft: true, merged: false, branch: args.branch, url: 'https://example.invalid/pr/1' }),
+      },
+    }]);
+    const plan = buildObjectivePlanFromProposal({ objective: 'Repair the repository and verify it', proposedSteps: [
+      { id: 'branch', tool: 'github.create_repair_branch', args: { branch: 'repair/fix-one' }, dependsOn: [] },
+      { id: 'edit', tool: 'github.modify_file', args: { path: 'src/fix.js', content: 'fixed', message: 'fix bug' }, dependsOn: ['branch'] },
+      { id: 'ci', tool: 'github.run_tests', args: {}, dependsOn: ['edit'] },
+      { id: 'results', tool: 'github.get_test_results', args: {}, dependsOn: ['ci'] },
+      { id: 'pr', tool: 'github.create_pull_request', args: { title: 'Fix bug', body: 'Verified fix' }, dependsOn: ['results'] },
+    ] });
+    const result = await runObjective({ plan, approvedStepIds: ['branch', 'edit', 'ci', 'pr'] }, { registry });
+    expect(result.status).toBe('COMPLETED');
+    expect(calls[0]).toMatchObject({ ref: 'repair/fix-one', after: '2026-12-07T00:00:00.000Z', headSha: 'head-sha', runId: 77, waitForCompletionMs: 180000, requireSuccess: true });
+    expect(result.results.find((step) => step.stepId === 'pr').result.branch).toBe('repair/fix-one');
+  });
+});
+describe('supervisor capability discovery contracts', () => {
+  it('returns argument requirements and safety constraints for GitHub repair tools', () => {
+    const software = listDefaultSpecialists().find((specialist) => specialist.id === 'specialist_software_engineering');
+    expect(software.toolGuidance['github.create_repair_branch'].requiredArgs).toEqual(['branch']);
+    expect(software.toolGuidance['github.modify_file'].requiredArgs).toEqual(['path', 'content', 'message']);
+    expect(software.toolGuidance['github.modify_file'].dependencyArgs).toEqual(['branch']);
+    expect(software.toolGuidance['github.get_test_results'].optionalArgs).toContain('headSha');
+    expect(software.toolGuidance['github.create_pull_request'].constraints).toContain('Creates or reuses a draft PR only.');
+  });
+});
+
+describe('objective planner argument contracts', () => {
+  it('exposes required arguments and approval requirements to the dynamic planner', () => {
+    const tools = listObjectivePlanningTools();
+    const modify = tools.find((tool) => tool.tool === 'github.modify_file');
+    expect(modify.requiresApproval).toBe(true);
+    expect(modify.argumentGuidance.requiredArgs).toEqual(['path', 'content', 'message']);
+    expect(modify.argumentGuidance.dependencyArgs).toEqual(['branch']);
+  });
+
+  it('rejects model plans that omit required specialist arguments', () => {
+    expect(() => buildObjectivePlanFromProposal({
+      objective: 'Repair the repository',
+      proposedSteps: [{ id: 'branch', tool: 'github.create_repair_branch', args: {}, dependsOn: [] }],
+    })).toThrow(/omitted required args.*branch/);
+  });
+});
+
+it('retries a transient specialist failure once by default before QA', async () => {
+  const { createAgentRegistry } = await import('../../orchestration/agent-registry.js');
+  const { runObjective } = await import('../../orchestration/objective-engine.js');
+  let attempts = 0;
+  const registry = createAgentRegistry([{
+    id: 'specialist_software_engineering',
+    capabilities: ['software_engineering'],
+    allowedTools: ['github.inspect_repository'],
+    handlers: {
+      'github.inspect_repository': async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          const error = new Error('temporary GitHub API failure');
+          error.retryable = true;
+          throw error;
+        }
+        return {
+          ok: true,
+          repository: { name: 'ai-browser-agent', defaultBranch: 'master' },
+          evidence: { summary: 'Repository metadata inspected successfully' },
+        };
+      },
+    },
+  }]);
+  const plan = buildObjectivePlanFromProposal({
+    objective: 'Inspect the ai-browser-agent repository',
+    proposedSteps: [{
+      id: 'inspect',
+      tool: 'github.inspect_repository',
+      args: { owner: 'michaelleon937-sudo', repo: 'ai-browser-agent' },
+      dependsOn: [],
+    }],
+  });
+  const result = await runObjective({ plan }, {
+    registry,
+    disableMemory: true,
+    retryBaseDelayMs: 5,
+    retryMaxDelayMs: 10,
+  });
+  expect(result.status).toBe('COMPLETED');
+  expect(attempts).toBe(2);
+  expect(result.results.find((step) => step.stepId === 'inspect').attempts).toBe(2);
+});
+
+describe('supervisor objective approval scope', () => {
+  it('requires durable task context before starting an objective', async () => {
+    const { buildSupervisorObjectiveInput } = await import('../../orchestration/supervisor-approval.js');
+    expect(() => buildSupervisorObjectiveInput({
+      args: { objective: 'Repair a repository', plan: { steps: [{ id: 'branch', tool: 'github.create_repair_branch' }] } },
+      context: {},
+    })).toThrow(/durable task context/);
+  });
+
+
+  it('does not turn one outer approval into blanket approval for every specialist step', async () => {
+    const { buildSupervisorObjectiveInput } = await import('../../orchestration/supervisor-approval.js');
+    const input = buildSupervisorObjectiveInput({
+      args: { objective: 'Repair a repository', plan: { steps: [{ id: 'branch', tool: 'github.create_repair_branch', args: {}, dependsOn: [] }] } },
+      context: { taskId: 'task-approval-1' },
+    });
+    expect(input.approvedStepIds).toEqual([]);
+    expect(input.taskId).toBe('task-approval-1');
+    expect(input.resume).toBe(false);
+  });
+
+  it('rejects step approvals on initial execution and rejects a new plan on resume', async () => {
+    const { buildSupervisorObjectiveInput } = await import('../../orchestration/supervisor-approval.js');
+    expect(() => buildSupervisorObjectiveInput({
+      args: { objective: 'Repair a repository', plan: { steps: [{ id: 'branch', tool: 'github.create_repair_branch' }] }, approvedStepIds: ['branch'] },
+      context: { taskId: 'task-approval-1' },
+    })).toThrow(/only be supplied when resuming/i);
+    expect(() => buildSupervisorObjectiveInput({
+      args: { objective: 'Repair a repository', resume: true, plan: { steps: [] }, approvedStepIds: ['branch'] },
+      context: { taskId: 'task-approval-1' },
+    })).toThrow(/must not include a new plan/i);
+  });
+
+  it('resumes the original task only with explicitly approved step IDs', async () => {
+    const { buildSupervisorObjectiveInput } = await import('../../orchestration/supervisor-approval.js');
+    const input = buildSupervisorObjectiveInput({
+      args: { objective: 'Repair a repository', resume: true, approvedStepIds: ['branch'] },
+      context: { taskId: 'task-approval-1' },
+    });
+    expect(input).toMatchObject({ taskId: 'task-approval-1', resume: true, approvedStepIds: ['branch'], proposedSteps: null });
+    expect(() => buildSupervisorObjectiveInput({ args: { objective: 'Repair', resume: true }, context: {} }))
+      .toThrow(/original task context/);
+  });
+});
 
 describe('dynamic objective specialist composition', () => {
   it('spawns a missing specialist from a trusted tool catalog and retires it after execution', async () => {
