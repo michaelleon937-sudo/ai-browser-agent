@@ -143,7 +143,7 @@ describe('Remote MCP Gateway', () => {
     ({ MCP_TOOL_DEFINITIONS, createMcpServerInstance, mountMcp } = await import('../../mcp/server.js'));
   });
 
-  it('exposes exactly 136 MCP definitions', () => {
+  it('exposes exactly 140 MCP definitions', () => {
     expect(MCP_TOOL_DEFINITIONS).toHaveLength(140);
   });
 
@@ -270,7 +270,7 @@ describe('Remote MCP Gateway', () => {
         service: 'mcp-gateway',
         transport: 'streamable-http',
         path: '/mcp',
-        toolCount: 136,
+        toolCount: 140,
       });
 
       const unauthorized = await fetch(`http://127.0.0.1:${port}/mcp`, {
@@ -320,10 +320,7 @@ describe('Remote MCP Gateway', () => {
       await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
     }
   });
-});
 
-
-describe('MCP agent-to-agent messaging tools', () => {
   it('registers send, inbox, outbox and acknowledgement tools through Control', () => {
     const names = MCP_TOOL_DEFINITIONS.map((tool) => tool.mcpName);
     expect(names).toContain('agent_message_send');
@@ -336,11 +333,8 @@ describe('MCP agent-to-agent messaging tools', () => {
       expect(definition.inputSchema.additionalProperties).toBe(false);
     }
   });
-});
 
-
-describe('MCP agent-message idempotency forwarding', () => {
-  it('forwards the authenticated request idempotency key to Control', async () => {
+  it('forwards the authenticated request idempotency header to Control', async () => {
     const send = registeredTools.find((tool) => tool.name === 'agent_message_send');
     expect(send).toBeTruthy();
     const key = 'mcp-agent-message-123';
@@ -348,7 +342,6 @@ describe('MCP agent-message idempotency forwarding', () => {
       senderAgentId: 'planner_agent',
       recipientAgentId: 'research_agent',
       payload: { objective: 'collect evidence' },
-      idempotencyKey: key,
     }, { headers: { 'idempotency-key': key } });
     expect(invokeControlTool).toHaveBeenCalledWith(expect.objectContaining({
       toolName: 'agent.message_send',

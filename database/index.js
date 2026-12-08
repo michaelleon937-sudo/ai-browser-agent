@@ -1438,10 +1438,17 @@ export const agentMessages = {
     const type = String(messageType || '').trim().toLowerCase();
     if (!/^[a-z][a-z0-9._-]{0,63}$/.test(type)) throw new Error('messageType is invalid');
     const safeSubject = sanitizeAgentMemoryText(subject, 200).trim();
-    const safePayload = sanitizeAgentMessageValue(payload);
-    if (!safePayload || Array.isArray(safePayload) || typeof safePayload !== 'object') {
+    if (!payload || Array.isArray(payload) || typeof payload !== 'object' || Object.getPrototypeOf(payload) !== Object.prototype) {
       throw new Error('Agent message payload must be a JSON object');
     }
+    let rawPayloadJson;
+    try { rawPayloadJson = JSON.stringify(payload); } catch {
+      throw new Error('Agent message payload must contain only JSON values');
+    }
+    if (typeof rawPayloadJson !== 'string' || Buffer.byteLength(rawPayloadJson, 'utf8') > 32768) {
+      throw new Error('Agent message payload exceeds 32 KB');
+    }
+    const safePayload = sanitizeAgentMessageValue(payload);
     const payloadJson = JSON.stringify(safePayload);
     if (Buffer.byteLength(payloadJson, 'utf8') > 32768) throw new Error('Agent message payload exceeds 32 KB');
     const key = String(idempotencyKey || nanoid(24)).trim();

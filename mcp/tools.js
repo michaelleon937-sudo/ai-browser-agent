@@ -767,8 +767,7 @@ export const MCP_TOOL_DEFINITIONS = [
       subject: stringProperty('Optional short subject.'),
       payload: { type: 'object', description: 'JSON message payload, maximum 32 KB.', additionalProperties: true },
       correlationId: stringProperty('Optional workflow correlation identifier.'),
-      idempotencyKey: stringProperty('Stable unique key for safe retries.'),
-    }, ['senderAgentId', 'recipientAgentId', 'payload', 'idempotencyKey']),
+    }, ['senderAgentId', 'recipientAgentId', 'payload']),
   },
   {
     mcpName: 'agent_message_inbox',
