@@ -4,13 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
-let tasks, runs, steps, migrate, closeDb, websiteSamples, prospects, opportunities, samples, proposals;
+let tasks, runs, steps, migrate, closeDb, websiteSamples, prospects, opportunities, samples, proposals, agentMessages;
 let tmpDbPath;
 
 beforeAll(async () => {
   tmpDbPath = path.join(os.tmpdir(), `agent-test-${Date.now()}.db`);
   process.env.DATABASE_PATH = tmpDbPath;
-  ({ tasks, runs, steps, migrate, closeDb, websiteSamples, prospects, opportunities, samples, proposals } = await import('../../database/index.js'));
+  ({ tasks, runs, steps, migrate, closeDb, websiteSamples, prospects, opportunities, samples, proposals, agentMessages } = await import('../../database/index.js'));
   migrate();
 });
 
@@ -220,5 +220,70 @@ describe('database/proposals', () => {
 
   it('returns undefined for an unknown proposal id', () => {
     expect(proposals.get('does-not-exist')).toBeUndefined();
+  });
+});
+
+
+describe('database/tenant-scoped agent messages', () => {
+  it('persists messages, redacts secret-shaped payload fields, and safely replays idempotently', () => {
+    const first = agentMessages.sendMessage({
+      senderAgentId: 'research_agent',
+      recipientAgentId: 'analysis_agent',
+      messageType: 'research.result',
+      subject: 'Market research',
+      payload: { findings: ['source-a'], api_key: 'never-store-this', score: 92 },
+      correlationId: 'objective-123',
+      idempotencyKey: 'research-result-123',
+    });
+    expect(first.status).toBe('PENDING');
+    expect(first.payload.api_key).toBe('[REDACTED]');
+    expect(first.payload.findings).toEqual(['source-a']);
+    const replay = agentMessages.sendMessage({
+      senderAgentId: 'research_agent',
+      recipientAgentId: 'analysis_agent',
+      messageType: 'research.result',
+      subject: 'Market research',
+      payload: { findings: ['source-a'], api_key: 'never-store-this', score: 92 },
+      correlationId: 'objective-123',
+      idempotencyKey: 'research-result-123',
+    });
+    expect(replay.id).toBe(first.id);
+    expect(agentMessages.listInbox({ agentId: 'analysis_agent' })).toHaveLength(1);
+    expect(agentMessages.listOutbox({ agentId: 'research_agent' })).toHaveLength(1);
+    expect(() => agentMessages.sendMessage({
+      senderAgentId: 'research_agent', recipientAgentId: 'analysis_agent',
+      payload: { changed: true }, idempotencyKey: 'research-result-123',
+    })).toThrow(/different agent message/);
+  });
+
+  it('prevents another agent from reading or acknowledging a message', () => {
+    const message = agentMessages.sendMessage({
+      senderAgentId: 'coordinator_agent',
+      recipientAgentId: 'worker_agent',
+      payload: { task: 'summarize' },
+      idempotencyKey: 'coordinator-message-1',
+    });
+    expect(agentMessages.getMessageForAgent({ messageId: message.id, agentId: 'intruder_agent' })).toBeNull();
+    expect(agentMessages.acknowledge({ messageId: message.id, agentId: 'intruder_agent' })).toBeNull();
+    const ack = agentMessages.acknowledge({ messageId: message.id, agentId: 'worker_agent' });
+    expect(ack.status).toBe('ACKNOWLEDGED');
+    expect(agentMessages.listInbox({ agentId: 'worker_agent', status: 'PENDING' })).toHaveLength(0);
+    expect(agentMessages.listInbox({ agentId: 'worker_agent', status: 'ALL' })).toHaveLength(1);
+  });
+
+  it('rejects self-messages, malformed identities, non-object payloads and oversized payloads', () => {
+    expect(() => agentMessages.sendMessage({
+      senderAgentId: 'same_agent', recipientAgentId: 'same_agent', payload: {}, idempotencyKey: 'self-message-1',
+    })).toThrow(/cannot target the sending agent/);
+    expect(() => agentMessages.sendMessage({
+      senderAgentId: 'bad agent', recipientAgentId: 'worker_agent', payload: {}, idempotencyKey: 'invalid-agent-1',
+    })).toThrow(/valid agent identifier/);
+    expect(() => agentMessages.sendMessage({
+      senderAgentId: 'sender_agent', recipientAgentId: 'worker_agent', payload: 'not-object', idempotencyKey: 'invalid-payload-1',
+    })).toThrow(/JSON object/);
+    expect(() => agentMessages.sendMessage({
+      senderAgentId: 'sender_agent', recipientAgentId: 'worker_agent',
+      payload: { body: 'x'.repeat(33000) }, idempotencyKey: 'large-payload-1',
+    })).toThrow(/32 KB/);
   });
 });

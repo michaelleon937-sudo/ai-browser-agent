@@ -827,3 +827,26 @@ CREATE INDEX IF NOT EXISTS idx_agent_episodes_tenant_type_updated
   ON agent_episodes (tenant_id, objective_type, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_agent_episodes_tenant_task
   ON agent_episodes (tenant_id, task_id);
+
+
+-- Each verified tenant has its own SQLite file; message rows and idempotency
+-- keys are therefore isolated at the database-partition boundary.
+CREATE TABLE IF NOT EXISTS agent_messages (
+  id TEXT PRIMARY KEY,
+  sender_agent_id TEXT NOT NULL,
+  recipient_agent_id TEXT NOT NULL,
+  message_type TEXT NOT NULL,
+  subject TEXT,
+  payload_json TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','ACKNOWLEDGED')),
+  correlation_id TEXT,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL,
+  acknowledged_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_inbox
+  ON agent_messages (recipient_agent_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_outbox
+  ON agent_messages (sender_agent_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_correlation
+  ON agent_messages (correlation_id);

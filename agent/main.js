@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // agent/main.js
 // Top-level entrypoint. Boots the dashboard, scheduler, and optional browser session.
-import { ensureDirs, config } from '../config/index.js';
+import { ensureDirs, config, validate } from '../config/index.js';
 import { migrate, closeDb } from '../database/index.js';
 import { startDashboard } from '../monitoring/dashboard.js';
 import { startScheduler, stopScheduler } from '../scheduler/index.js';
@@ -13,6 +13,10 @@ import { processApprovedEmailReplies } from '../integrations/email-reply-workflo
 import { runProductionIntelligenceSmoke } from '../scripts/production-intelligence-smoke.js';
 
 async function main() {
+  const configProblems = validate();
+  if (configProblems.length) {
+    throw new Error('Invalid configuration: ' + configProblems.join('; '));
+  }
   ensureDirs();
   migrate();
 

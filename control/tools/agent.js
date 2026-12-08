@@ -1,7 +1,7 @@
 // control/tools/agent.js
 // Adapters over existing tasks/runs/steps/errors/runAgent. Does not reimplement the loop.
 
-import { tasks, runs, steps, errors as dbErrors, notifications, getDb, repairSessions } from '../../database/index.js';
+import { tasks, runs, steps, errors as dbErrors, notifications, getDb, repairSessions, agentMessages } from '../../database/index.js';
 import { runAgent, cancelRun } from '../../agent/index.js';
 import { isSchedulerRunning } from '../../scheduler/index.js';
 import { config } from '../../config/index.js';
@@ -187,4 +187,48 @@ export const agentTools = {
   'agent.get_logs': getLogs,
   'agent.retry_run': retryRun,
   'agent.health_check': healthCheck,
+  'agent.message_send': sendAgentMessage,
+  'agent.message_inbox': listAgentInbox,
+  'agent.message_outbox': listAgentOutbox,
+  'agent.message_ack': acknowledgeAgentMessage,
 };
+
+// Durable agent-to-agent coordination. Messages are data only: receipt never
+// invokes a tool or executes instructions. All operations use the caller's
+// tenant-partitioned database and pass through the shared Control gateway.
+export async function sendAgentMessage(args = {}) {
+  const message = agentMessages.sendMessage({
+    senderAgentId: args.senderAgentId,
+    recipientAgentId: args.recipientAgentId,
+    messageType: args.messageType,
+    subject: args.subject,
+    payload: args.payload,
+    correlationId: args.correlationId,
+    idempotencyKey: args.idempotencyKey,
+  });
+  return { ok: true, message };
+}
+
+export async function listAgentInbox(args = {}) {
+  const messages = agentMessages.listInbox({
+    agentId: args.agentId,
+    status: args.status || 'PENDING',
+    limit: args.limit,
+  });
+  return { ok: true, messages, count: messages.length };
+}
+
+export async function listAgentOutbox(args = {}) {
+  const messages = agentMessages.listOutbox({ agentId: args.agentId, limit: args.limit });
+  return { ok: true, messages, count: messages.length };
+}
+
+export async function acknowledgeAgentMessage(args = {}) {
+  const message = agentMessages.acknowledge({ messageId: args.messageId, agentId: args.agentId });
+  if (!message) {
+    const err = new Error('message not found in this agent inbox');
+    err.status = 404;
+    throw err;
+  }
+  return { ok: true, message };
+}
