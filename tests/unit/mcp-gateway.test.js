@@ -317,3 +317,19 @@ describe('Remote MCP Gateway', () => {
     }
   });
 });
+
+
+describe('MCP agent-to-agent messaging tools', () => {
+  it('registers send, inbox, outbox and acknowledgement tools through Control', () => {
+    const names = MCP_TOOL_DEFINITIONS.map((tool) => tool.mcpName);
+    expect(names).toContain('agent_message_send');
+    expect(names).toContain('agent_message_inbox');
+    expect(names).toContain('agent_message_outbox');
+    expect(names).toContain('agent_message_ack');
+    for (const name of ['agent_message_send', 'agent_message_inbox', 'agent_message_outbox', 'agent_message_ack']) {
+      const definition = MCP_TOOL_DEFINITIONS.find((tool) => tool.mcpName === name);
+      expect(definition.controlName).toMatch(/^agent\.message_/);
+      expect(definition.inputSchema.additionalProperties).toBe(false);
+    }
+  });
+});

@@ -1370,3 +1370,150 @@ export const agentMemory = {
       .slice(0, Math.max(1, Math.min(Number(limit) || 5, 20)));
   },
 };
+
+
+function validateAgentMessageIdentity(value, field) {
+  const normalized = String(value || '').trim();
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,99}$/.test(normalized)) {
+    throw new Error(field + ' must be a valid agent identifier');
+  }
+  return normalized;
+}
+
+function sanitizeAgentMessageValue(value, depth = 0) {
+  if (depth > 6) throw new Error('Agent message payload exceeds maximum nesting depth');
+  if (value === null || typeof value === 'boolean' || typeof value === 'number') return value;
+  if (typeof value === 'string') return sanitizeAgentMemoryText(value, 4000);
+  if (Array.isArray(value)) {
+    if (value.length > 100) throw new Error('Agent message arrays are limited to 100 items');
+    return value.map((item) => sanitizeAgentMessageValue(item, depth + 1));
+  }
+  if (typeof value !== 'object' || Object.getPrototypeOf(value) !== Object.prototype) {
+    throw new Error('Agent message payload must contain only JSON values');
+  }
+  const entries = Object.entries(value);
+  if (entries.length > 100) throw new Error('Agent message objects are limited to 100 keys');
+  const result = {};
+  for (const [key, child] of entries) {
+    if (/password|secret|token|api[_-]?key|authorization|cookie/i.test(key)) {
+      result[key] = '[REDACTED]';
+    } else {
+      result[key] = sanitizeAgentMessageValue(child, depth + 1);
+    }
+  }
+  return result;
+}
+
+function parseAgentMessage(row) {
+  if (!row) return null;
+  let payload = {};
+  try { payload = JSON.parse(row.payload_json || '{}'); } catch {}
+  return {
+    id: row.id,
+    senderAgentId: row.sender_agent_id,
+    recipientAgentId: row.recipient_agent_id,
+    messageType: row.message_type,
+    subject: row.subject,
+    payload,
+    status: row.status,
+    correlationId: row.correlation_id,
+    createdAt: row.created_at,
+    acknowledgedAt: row.acknowledged_at,
+  };
+}
+
+export const agentMessages = {
+  sendMessage({
+    senderAgentId,
+    recipientAgentId,
+    messageType = 'task.update',
+    subject = '',
+    payload = {},
+    correlationId = null,
+    idempotencyKey,
+  } = {}) {
+    const sender = validateAgentMessageIdentity(senderAgentId, 'senderAgentId');
+    const recipient = validateAgentMessageIdentity(recipientAgentId, 'recipientAgentId');
+    if (sender === recipient) throw new Error('Agent messages cannot target the sending agent');
+    const type = String(messageType || '').trim().toLowerCase();
+    if (!/^[a-z][a-z0-9._-]{0,63}$/.test(type)) throw new Error('messageType is invalid');
+    const safeSubject = sanitizeAgentMemoryText(subject, 200).trim();
+    const safePayload = sanitizeAgentMessageValue(payload);
+    if (!safePayload || Array.isArray(safePayload) || typeof safePayload !== 'object') {
+      throw new Error('Agent message payload must be a JSON object');
+    }
+    const payloadJson = JSON.stringify(safePayload);
+    if (Buffer.byteLength(payloadJson, 'utf8') > 32768) throw new Error('Agent message payload exceeds 32 KB');
+    const key = String(idempotencyKey || nanoid(24)).trim();
+    if (key.length < 8 || key.length > 160) throw new Error('idempotencyKey must be 8-160 characters');
+    const correlation = correlationId ? sanitizeAgentMemoryText(correlationId, 120) : null;
+    const db = getDb();
+    const existing = db.prepare('SELECT * FROM agent_messages WHERE idempotency_key = ?').get(key);
+    if (existing) {
+      const same = existing.sender_agent_id === sender &&
+        existing.recipient_agent_id === recipient &&
+        existing.message_type === type &&
+        existing.payload_json === payloadJson &&
+        existing.subject === (safeSubject || null) &&
+        existing.correlation_id === correlation;
+      if (!same) throw new Error('Idempotency key was already used for a different agent message');
+      return parseAgentMessage(existing);
+    }
+    const id = nanoid(16);
+    const now = new Date().toISOString();
+    db.prepare(
+      'INSERT INTO agent_messages (id, sender_agent_id, recipient_agent_id, message_type, subject, payload_json, status, correlation_id, idempotency_key, created_at) ' +
+      "VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?)"
+    ).run(id, sender, recipient, type, safeSubject || null, payloadJson, correlation, key, now);
+    return this.getMessageForAgent({ messageId: id, agentId: sender });
+  },
+
+  getMessageForAgent({ messageId, agentId } = {}) {
+    const actor = validateAgentMessageIdentity(agentId, 'agentId');
+    return parseAgentMessage(getDb().prepare(
+      'SELECT * FROM agent_messages WHERE id = ? AND (sender_agent_id = ? OR recipient_agent_id = ?)'
+    ).get(String(messageId), actor, actor));
+  },
+
+  listInbox({ agentId, status = 'PENDING', limit = 50 } = {}) {
+    const recipient = validateAgentMessageIdentity(agentId, 'agentId');
+    const clauses = ['recipient_agent_id = ?'];
+    const params = [recipient];
+    if (status && status !== 'ALL') {
+      if (!['PENDING', 'ACKNOWLEDGED'].includes(status)) throw new Error('status must be PENDING, ACKNOWLEDGED, or ALL');
+      clauses.push('status = ?');
+      params.push(status);
+    }
+    params.push(Math.max(1, Math.min(Number(limit) || 50, 100)));
+    return getDb().prepare(
+      'SELECT * FROM agent_messages WHERE ' + clauses.join(' AND ') + ' ORDER BY created_at DESC LIMIT ?'
+    ).all(...params).map(parseAgentMessage);
+  },
+
+  listOutbox({ agentId, limit = 50 } = {}) {
+    const sender = validateAgentMessageIdentity(agentId, 'agentId');
+    return getDb().prepare(
+      'SELECT * FROM agent_messages WHERE sender_agent_id = ? ORDER BY created_at DESC LIMIT ?'
+    ).all(sender, Math.max(1, Math.min(Number(limit) || 50, 100))).map(parseAgentMessage);
+  },
+
+  acknowledge({ messageId, agentId } = {}) {
+    const recipient = validateAgentMessageIdentity(agentId, 'agentId');
+    const id = String(messageId || '').trim();
+    if (!id) throw new Error('messageId is required');
+    const db = getDb();
+    const row = db.prepare(
+      'SELECT * FROM agent_messages WHERE id = ? AND recipient_agent_id = ?'
+    ).get(id, recipient);
+    if (!row) return null;
+    if (row.status === 'PENDING') {
+      db.prepare(
+        "UPDATE agent_messages SET status = 'ACKNOWLEDGED', acknowledged_at = ? WHERE id = ? AND recipient_agent_id = ? AND status = 'PENDING'"
+      ).run(new Date().toISOString(), id, recipient);
+    }
+    return parseAgentMessage(db.prepare(
+      'SELECT * FROM agent_messages WHERE id = ? AND recipient_agent_id = ?'
+    ).get(id, recipient));
+  },
+};
+
