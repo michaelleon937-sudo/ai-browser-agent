@@ -497,7 +497,7 @@ export const ACTION_TOOLS = [
   {
     type: 'function',
     name: 'supervisor_get_capabilities',
-    description: 'Read-only discovery of the actual registered specialist catalog, allowed tool names, concurrency limits and per-tool approval requirements. Call this before composing a supervisor plan; never invent tool names.',
+    description: 'Read-only discovery of the registered specialist catalog, allowed tool names, required and optional arguments, examples, safety constraints, concurrency limits and per-tool approval requirements. Call this before composing a supervisor plan; never invent tools or arguments.',
     parameters: { type: 'object', properties: {}, required: [] },
   },
   {
