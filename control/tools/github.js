@@ -138,7 +138,6 @@ export async function runTests(args = {}) {
   const data = await gh('/actions/workflows/verify.yml/dispatches', { method: 'POST', body: { ref } });
   return { ok: true, dispatched: true, reused: false, workflow: 'verify.yml', ref, headSha, dispatchedAt, note: 'Use github.get_test_results to poll the exact repair-branch commit', dispatch: data };
 }
-}
 
 export async function getTestResults(args = {}) {
   const waitMs = Math.min(180000, Math.max(0, Number(args.waitForCompletionMs) || 0));
