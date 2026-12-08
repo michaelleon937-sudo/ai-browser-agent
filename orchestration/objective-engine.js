@@ -11,6 +11,7 @@ import { createCreativeProject, validateCreativeProject } from '../creative-engi
 import { CAPABILITIES, selectCapabilities } from './capabilities.js';
 import { createAgentRegistry } from './agent-registry.js';
 import { runTaskGraph, validateTaskGraph } from './task-graph.js';
+import { inspectRepository, readFile, createRepairBranch, modifyFile, runTests, getTestResults, createPullRequest } from '../control/tools/github.js';
 
 const clean = (value) => String(value ?? '').trim();
 const lower = (value) => clean(value).toLowerCase();
@@ -50,6 +51,13 @@ const defs = {
       return { ok: validation.passed !== false, project, validation, rendered: false, published: false };
     },
   },
+  'github.inspect_repository': { capability: 'software_engineering', run: inspectRepository },
+  'github.read_file': { capability: 'software_engineering', run: readFile },
+  'github.create_repair_branch': { capability: 'software_engineering', requiresApproval: true, run: (args, context) => createRepairBranch({ ...args, approved: context.approved === true }) },
+  'github.modify_file': { capability: 'software_engineering', requiresApproval: true, run: (args, context) => modifyFile({ ...args, approved: context.approved === true }) },
+  'github.run_tests': { capability: 'software_engineering', requiresApproval: true, run: (args, context) => runTests({ ...args, approved: context.approved === true }) },
+  'github.get_test_results': { capability: 'software_engineering', run: getTestResults },
+  'github.create_pull_request': { capability: 'software_engineering', requiresApproval: true, run: (args, context) => createPullRequest({ ...args, approved: context.approved === true }) },
   'quality.verify': {
     capability: 'qa',
     run: (args, context) => verifyObjectiveDependencies({
@@ -63,24 +71,30 @@ function createDefaultAgentRegistry() {
   const grouped = new Map();
   for (const [tool, definition] of Object.entries(defs)) {
     const capability = definition.capability;
-    if (!grouped.has(capability)) grouped.set(capability, {});
-    grouped.get(capability)[tool] = (args, context) => definition.run(args, context);
+    if (!grouped.has(capability)) grouped.set(capability, { handlers: {}, requiresApprovalFor: [] });
+    const group = grouped.get(capability);
+    group.handlers[tool] = (args, context) => definition.run(args, context);
+    if (definition.requiresApproval) group.requiresApprovalFor.push(tool);
   }
-  return createAgentRegistry([...grouped].map(([capability, handlers]) => ({
+  return createAgentRegistry([...grouped].map(([capability, group]) => ({
     id: `specialist_${capability}`,
     name: capability.replaceAll('_', ' '),
     description: `Bounded specialist for ${capability.replaceAll('_', ' ')} operations`,
     capabilities: [capability],
-    allowedTools: Object.keys(handlers),
-    handlers,
+    allowedTools: Object.keys(group.handlers),
+    handlers: group.handlers,
+    requiresApprovalFor: group.requiresApprovalFor,
     maxConcurrent: 1,
   })));
 }
 
 const defaultRegistry = createDefaultAgentRegistry();
 
+export function listDefaultSpecialists() { return defaultRegistry.list(); }
+
 export function classifyObjective(objective = '') {
   const goal = lower(objective);
+  if (any(goal, ['software engineering', 'source code', 'codebase', 'repository', 'repo', 'pull request', 'bug fix', 'fix a bug', 'refactor', 'github', 'implement code'])) return 'SOFTWARE_ENGINEERING';
   if (any(goal, ['revenue', 'sales', 'sell', 'close', 'grow income', 'increase income'])) return 'REVENUE_GROWTH';
   if (any(goal, ['lead', 'prospect', 'qualif', 'client', 'customer', 'proposal', 'present'])) return 'CLIENT_REVENUE';
   if (any(goal, ['website', 'landing page', 'web site'])) return 'WEBSITE_DELIVERY';
@@ -124,6 +138,14 @@ export function verifyObjectiveDependencies({ expectedSteps = [], dependencies =
         if (!result.project || result.validation?.passed !== true) problems.push('creative project did not pass validation');
         if (result.rendered !== false || result.published !== false) problems.push('creative QA detected an unauthorized render or publish side effect');
       }
+      if (tool === 'github.get_test_results') {
+        const run = result.run || result.latest;
+        if (!run || run.status !== 'completed' || run.conclusion !== 'success') problems.push('GitHub Actions verification must complete successfully before QA can pass');
+      }
+      if (tool === 'github.create_pull_request') {
+        if (result.draft !== true) problems.push('GitHub pull request must remain draft');
+        if (result.merged === true) problems.push('GitHub pull request must not be merged');
+      }
     }
     evidence.push({ stepId: id, tool, passed: problems.length === 0, problems });
     if (problems.length) issues.push({ stepId: id, tool, problems });
@@ -160,7 +182,9 @@ export function planObjective({ objective, prospectId, businessName, maxSteps = 
   const steps = [];
   const clientArgs = prospectId ? { prospectId } : businessName ? { businessName } : {};
 
-  if (type === 'CLIENT_REVENUE') {
+  if (type === 'SOFTWARE_ENGINEERING') {
+    throw new Error('Software engineering objectives require a planning-capable AI provider or an explicit validated plan; repository changes will not be inferred from an unstructured request.');
+  } else if (type === 'CLIENT_REVENUE') {
     if (Object.keys(clientArgs).length) {
       steps.push(makeStep('client.intelligence', clientArgs, [], 'Establish client context and qualification.'));
       steps.push(makeStep('client.whatsapp_presentation', { ...clientArgs, maxSamples: 3 }, [steps[0].id], 'Prepare a matched presentation without sending it.'));
@@ -413,6 +437,21 @@ export async function runObjective(input = {}, options = {}) {
       const agentId = stepRegistry.resolve({ capability: definition.capability, tool: step.tool });
       if (!agentId) throw new Error(`No authorized specialist registered for ${step.tool}`);
       const args = { ...(step.args || {}) };
+      const dependencyResults = Object.values(context.dependencies || {});
+      if (['github.modify_file', 'github.run_tests', 'github.create_pull_request'].includes(step.tool)) {
+        const branchSource = dependencyResults.find((value) => value?.branch && value?.baseBranch);
+        if (branchSource && !args.branch) args.branch = branchSource.branch;
+        if (step.tool === 'github.run_tests' && branchSource && !args.ref) args.ref = branchSource.branch;
+      }
+      if (step.tool === 'github.get_test_results') {
+        const dispatch = dependencyResults.find((value) => value?.dispatched && value?.workflow === 'verify.yml');
+        if (dispatch) {
+          args.ref ||= dispatch.ref;
+          args.after ||= dispatch.dispatchedAt;
+          args.waitForCompletionMs ||= 180000;
+          args.requireSuccess = true;
+        }
+      }
       if (step.tool === 'client.whatsapp_presentation' && !args.prospectId) {
         const prior = Object.values(context.dependencies || {}).find((value) => value?.client?.id);
         if (prior?.client?.id) args.prospectId = prior.client.id;
