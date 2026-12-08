@@ -193,7 +193,8 @@ describe('supervisor capability discovery contracts', () => {
   it('returns argument requirements and safety constraints for GitHub repair tools', () => {
     const software = listDefaultSpecialists().find((specialist) => specialist.id === 'specialist_software_engineering');
     expect(software.toolGuidance['github.create_repair_branch'].requiredArgs).toEqual(['branch']);
-    expect(software.toolGuidance['github.modify_file'].requiredArgs).toEqual(['branch', 'path', 'content', 'message']);
+    expect(software.toolGuidance['github.modify_file'].requiredArgs).toEqual(['path', 'content', 'message']);
+    expect(software.toolGuidance['github.modify_file'].optionalArgs).toContain('branch');
     expect(software.toolGuidance['github.get_test_results'].optionalArgs).toContain('headSha');
     expect(software.toolGuidance['github.create_pull_request'].constraints).toContain('Creates or reuses a draft PR only.');
   });

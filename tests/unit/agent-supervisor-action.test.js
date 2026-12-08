@@ -79,7 +79,9 @@ describe('agent supervisor objective action', () => {
     expect(runObjectiveMock).toHaveBeenCalledWith(expect.objectContaining({
       objective: 'Fix a repository bug',
       plan: validatedPlan,
-      approvedStepIds: ['inspect', 'branch'],
+      approvedStepIds: [],
+      taskId: null,
+      resume: false,
       maxSteps: 8,
     }), expect.any(Object));
     expect(result.status).toBe('completed');

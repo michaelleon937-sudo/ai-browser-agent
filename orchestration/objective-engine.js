@@ -94,10 +94,10 @@ const toolGuidance = {
   'github.inspect_repository': { optionalArgs: ['owner', 'repo', 'ref'], description: 'Read-only repository metadata and workflow discovery.' },
   'github.read_file': { requiredArgs: ['path'], optionalArgs: ['ref'], description: 'Read a repository file without changing it.' },
   'github.create_repair_branch': { requiredArgs: ['branch'], example: { branch: 'repair/fix-description' }, constraints: ['Use a deterministic repair/<slug> branch name.', 'The branch is based on the repository default branch.', 'Never target the default branch.'] },
-  'github.modify_file': { requiredArgs: ['branch', 'path', 'content', 'message'], constraints: ['branch must be repair/<slug>.', 'force writes are forbidden.', 'identical content is treated as a no-op.'] },
-  'github.run_tests': { requiredArgs: ['ref'], constraints: ['ref must be the approved repair/<slug> branch.', 'CI dispatch is approval-gated.', 'A matching in-progress run for the exact head SHA is reused.'] },
+  'github.modify_file': { requiredArgs: ['path', 'content', 'message'], optionalArgs: ['branch'], constraints: ['branch must be repair/<slug>; it may be inherited from a successful create_repair_branch dependency.', 'force writes are forbidden.', 'identical content is treated as a no-op.'] },
+  'github.run_tests': { optionalArgs: ['ref'], constraints: ['ref is required at execution and may be inherited from a successful repair-branch dependency.', 'CI dispatch is approval-gated.', 'A matching in-progress run for the exact head SHA is reused.'] },
   'github.get_test_results': { optionalArgs: ['ref', 'after', 'headSha', 'runId', 'waitForCompletionMs', 'requireSuccess'], constraints: ['Bind polling to the exact headSha and runId returned by github.run_tests when available.', 'waitForCompletionMs is capped at 180000.', 'Set requireSuccess=true before QA.'] },
-  'github.create_pull_request': { requiredArgs: ['branch', 'title', 'body'], constraints: ['Creates or reuses a draft PR only.', 'Never merge.'] },
+  'github.create_pull_request': { requiredArgs: ['title', 'body'], optionalArgs: ['branch'], constraints: ['branch may be inherited from a successful repair-branch dependency.', 'Creates or reuses a draft PR only.', 'Never merge.'] },
 };
 
 export function listDefaultSpecialists() {
