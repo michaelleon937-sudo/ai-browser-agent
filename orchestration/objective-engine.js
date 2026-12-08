@@ -10,6 +10,7 @@ import { generateWebsite } from '../integrations/website-gen.js';
 import { createCreativeProject, validateCreativeProject } from '../creative-engine/index.js';
 import { CAPABILITIES, selectCapabilities } from './capabilities.js';
 import { createAgentRegistry } from './agent-registry.js';
+import { createSpecialistFactory } from './specialist-factory.js';
 import { runTaskGraph, validateTaskGraph } from './task-graph.js';
 import { inspectRepository, readFile, createRepairBranch, modifyFile, runTests, getTestResults, createPullRequest } from '../control/tools/github.js';
 
@@ -315,13 +316,14 @@ export function listObjectivePlanningTools() {
     }));
 }
 
-export function buildObjectivePlanFromProposal({ objective, proposedSteps, maxSteps = 8 } = {}) {
+export function buildObjectivePlanFromProposal({ objective, proposedSteps, maxSteps = 8, registry = defaultRegistry, specialistFactory = null } = {}) {
   const goal = clean(objective);
   if (!goal) throw new Error('objective is required');
   if (!Array.isArray(proposedSteps) || proposedSteps.length === 0) throw new Error('model planner returned an empty step list');
   const limit = Math.max(2, Math.min(Number(maxSteps) || 8, 12));
   if (proposedSteps.length > limit - 1) throw new Error(`model planner exceeded the ${limit - 1}-step work budget`);
   const seen = new Set();
+  const dynamicSpecialists = [];
   const proposedById = new Map(proposedSteps.map((candidate, index) => [
     clean(candidate?.id) || `model_step_${index + 1}`,
     candidate,
@@ -352,7 +354,16 @@ export function buildObjectivePlanFromProposal({ objective, proposedSteps, maxSt
     ];
     if (missingArgs.length) throw new Error(`model planner omitted required args for ${tool}: ${[...new Set(missingArgs)].join(', ')}`);
     const capability = defs[tool].capability;
-    const agentId = defaultRegistry.resolve({ capability, tool });
+    let agentId = registry.resolve({ capability, tool });
+    if (!agentId && specialistFactory) {
+      const specialist = specialistFactory.spawn({
+        capability,
+        tools: [tool],
+        description: 'Ephemeral specialist composed from trusted handlers for ' + tool,
+      });
+      agentId = specialist.id;
+      dynamicSpecialists.push(agentId);
+    }
     if (!agentId) throw new Error(`no registered specialist is authorized for ${tool}`);
     const reason = typeof candidate?.reason === 'string' ? [candidate.reason] : Array.isArray(candidate?.reason) ? candidate.reason.map(String) : [];
     return { id, tool, args, dependsOn: [...new Set(dependsOn)], capability, agentId, reason };
@@ -365,11 +376,13 @@ export function buildObjectivePlanFromProposal({ objective, proposedSteps, maxSt
     objective: goal,
     objectiveType: classifyObjective(goal),
     steps,
+    dynamicSpecialists,
     capabilityComposition: [...new Set(steps.map((step) => step.capability))],
     agentAssignments: steps.map(({ id, tool, capability, agentId }) => ({ id, tool, capability, agentId })),
     executionPolicy: {
       bounded: true, denyByDefault: true, externalSendForbidden: true,
       deploymentForbidden: true, paymentForbidden: true, approvalBoundariesPreserved: true,
+      dynamicSpecialistPolicy: 'trusted-tool-composition-only',
     },
     selection: {
       existingCapabilities: selectCapabilities({ goal, requestedService: goal }),
@@ -381,7 +394,43 @@ export function buildObjectivePlanFromProposal({ objective, proposedSteps, maxSt
   return plan;
 }
 
-export async function runObjective(input = {}, options = {}) {
+function ensurePlanSpecialists(plan, { registry, specialistFactory } = {}) {
+  const steps = (plan.steps || []).map((step) => ({ ...step }));
+  const dynamicSpecialists = new Set(plan.dynamicSpecialists || []);
+  for (const step of steps) {
+    if (step.tool === 'quality.verify' || step.tool === 'supervisor.capabilities') continue;
+    const definition = defs[step.tool];
+    if (!definition) continue;
+    let agentId = registry.resolve({ capability: definition.capability, tool: step.tool });
+    if (!agentId) {
+      if (!specialistFactory) throw new Error('No trusted specialist or factory is available for ' + step.tool);
+      const requestedId = typeof step.agentId === 'string' &&
+        /^[a-z][a-z0-9_-]{1,63}$/.test(step.agentId) &&
+        !registry.get(step.agentId) ? step.agentId : undefined;
+      const specialist = specialistFactory.spawn({
+        id: requestedId,
+        capability: definition.capability,
+        tools: [step.tool],
+        description: 'Ephemeral specialist composed from trusted handlers for ' + step.tool,
+      });
+      agentId = specialist.id;
+      dynamicSpecialists.add(agentId);
+    }
+    step.agentId = agentId;
+  }
+  return {
+    ...plan,
+    steps,
+    dynamicSpecialists: [...dynamicSpecialists],
+    agentAssignments: steps
+      .filter((step) => step.tool !== 'quality.verify')
+      .map(({ id, tool, capability, agentId }) => ({ id, tool, capability, agentId })),
+  };
+}
+
+async function runObjectiveInternal(input = {}, options = {}) {
+  const registry = options.registry || defaultRegistry;
+  const specialistFactory = options.specialistFactory || null;
   let resumeFrom = input.resumeFrom || null;
   let plan = input.plan || resumeFrom?.plan || null;
   let memoryStore = options.memoryStore || null;
@@ -415,23 +464,23 @@ export async function runObjective(input = {}, options = {}) {
     const availableSteps = listObjectivePlanningTools();
     if (typeof options.planGenerator === 'function') {
       const proposal = await options.planGenerator({ objective, availableSteps, maxSteps, memory: recalledMemory });
-      plan = buildObjectivePlanFromProposal({ objective, proposedSteps: proposal?.steps, maxSteps });
+      plan = buildObjectivePlanFromProposal({ objective, proposedSteps: proposal?.steps, maxSteps, registry, specialistFactory });
     } else {
       const { getProvider } = await import('../agent/ai/index.js');
       const provider = getProvider();
       if (typeof provider.planObjective === 'function') {
         const proposal = await provider.planObjective({ objective, availableSteps, maxSteps, memory: recalledMemory });
-        plan = buildObjectivePlanFromProposal({ objective, proposedSteps: proposal?.steps, maxSteps });
+        plan = buildObjectivePlanFromProposal({ objective, proposedSteps: proposal?.steps, maxSteps, registry, specialistFactory });
       } else {
         plan = planObjective({ objective, prospectId: input.prospectId, businessName: input.businessName, maxSteps });
       }
     }
   }
+  plan = ensurePlanSpecialists(plan, { registry, specialistFactory });
   plan = withQualityGate(plan);
   const validation = validateObjectivePlan(plan);
   if (!validation.ok) throw new Error(validation.reason);
 
-  const registry = options.registry || defaultRegistry;
   const registryForStep = (step) => {
     if (step.tool === 'supervisor.capabilities' || registry.resolve({ capability: defs[step.tool].capability, tool: step.tool })) return registry;
     if (step.tool === 'quality.verify') return defaultRegistry;
@@ -611,3 +660,19 @@ export async function runObjective(input = {}, options = {}) {
 }
 
 export { defs as OBJECTIVE_STEP_DEFS, defaultRegistry as DEFAULT_AGENT_REGISTRY };
+
+export async function runObjective(input = {}, options = {}) {
+  const registry = options.registry || defaultRegistry;
+  const ownsFactory = !options.specialistFactory;
+  const specialistFactory = options.specialistFactory || createSpecialistFactory({
+    registry,
+    toolCatalog: defaultRegistry.getToolCatalog(),
+    protectedTools: ['quality.verify', 'supervisor.capabilities'],
+  });
+  try {
+    return await runObjectiveInternal(input, { ...options, registry, specialistFactory });
+  } finally {
+    if (ownsFactory) specialistFactory.dispose();
+  }
+}
+
