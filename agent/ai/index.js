@@ -43,6 +43,7 @@ const KNOWN_TOOLS = new Set([
   'generate_proposal',
   'save_proposal',
   'prepare_outreach',
+  'supervisor_execute_objective',
 ]);
 
 export function isKnownTool(name) {
@@ -490,6 +491,42 @@ export const ACTION_TOOLS = [
       required: ['opportunityId', 'proposalId'],
     },
   },
+
+  {
+    type: 'function',
+    name: 'supervisor_execute_objective',
+    description: 'Execute an explicit dependency-aware objective plan using bounded specialists. This action ALWAYS pauses for human approval before execution. Repository changes must use repair/* branches, CI runs require approval, pull requests are draft-only, and production deploy/merge/payment/email-send actions are forbidden.',
+    parameters: {
+      type: 'object',
+      properties: {
+        objective: { type: 'string', description: 'The concrete outcome the plan must deliver.' },
+        plan: {
+          type: 'object',
+          description: 'Proposed plan. Include steps with unique id, registered tool name, args object, and dependsOn array of step ids.',
+          properties: {
+            steps: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  id: { type: 'string' },
+                  tool: { type: 'string' },
+                  args: { type: 'object' },
+                  dependsOn: { type: 'array', items: { type: 'string' } },
+                },
+                required: ['id', 'tool'],
+              },
+            },
+          },
+          required: ['steps'],
+        },
+        maxSteps: { type: 'number', description: 'Optional bounded maximum number of objective steps.' },
+        maxConcurrency: { type: 'number', description: 'Optional bounded parallelism.' },
+        maxRetries: { type: 'number', description: 'Optional bounded retry count.' },
+      },
+      required: ['objective', 'plan'],
+    },
+  },
 ];
 
 export function getProvider() {
@@ -511,9 +548,11 @@ const SENSITIVE_TOOLS = new Set([
   'browser_press',
   'browser_upload_file',
   'request_human_approval',
+  'supervisor_execute_objective',
 ]);
 
 export function isSensitive(tool, args = {}) {
+  if (tool === 'supervisor_execute_objective') return true;
   if (!config.agent?.humanApprovalRequired) return false;
   if (tool === 'request_human_approval') return true;
   if (tool === 'browser_type' || tool === 'browser_fill') {
