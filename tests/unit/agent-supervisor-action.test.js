@@ -3,13 +3,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const { runObjectiveMock, buildPlanMock } = vi.hoisted(() => ({
+const { runObjectiveMock, buildPlanMock, listDefaultSpecialistsMock } = vi.hoisted(() => ({
   runObjectiveMock: vi.fn(),
   buildPlanMock: vi.fn(),
+  listDefaultSpecialistsMock: vi.fn(),
 }));
 vi.mock('../../orchestration/objective-engine.js', () => ({
   runObjective: runObjectiveMock,
   buildObjectivePlanFromProposal: buildPlanMock,
+  listDefaultSpecialists: listDefaultSpecialistsMock,
 }));
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-supervisor-action-'));
@@ -24,6 +26,7 @@ const previousApproval = config.agent.humanApprovalRequired;
 afterEach(() => {
   runObjectiveMock.mockReset();
   buildPlanMock.mockReset();
+  listDefaultSpecialistsMock.mockReset();
   config.agent.humanApprovalRequired = previousApproval;
 });
 
@@ -33,6 +36,17 @@ describe('agent supervisor objective action', () => {
     expect(isKnownTool('supervisor_execute_objective')).toBe(true);
     expect(ACTION_TOOLS.some((tool) => tool.name === 'supervisor_execute_objective')).toBe(true);
     expect(isSensitive('supervisor_execute_objective')).toBe(true);
+  });
+
+  it('discovers the real registered specialist catalog without approval', async () => {
+    config.agent.humanApprovalRequired = true;
+    const specialists = [{ id: 'specialist_software_engineering', allowedTools: ['github.inspect_repository'] }];
+    listDefaultSpecialistsMock.mockReturnValue(specialists);
+    expect(isKnownTool('supervisor_get_capabilities')).toBe(true);
+    expect(ACTION_TOOLS.some((tool) => tool.name === 'supervisor_get_capabilities')).toBe(true);
+    expect(isSensitive('supervisor_get_capabilities')).toBe(false);
+    const result = await executeAction({ tool: 'supervisor_get_capabilities', args: {} }, {});
+    expect(result.specialists).toEqual(specialists);
   });
 
   it('refuses to execute a supervisor plan without an approved human decision', async () => {

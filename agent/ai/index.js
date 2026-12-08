@@ -43,6 +43,7 @@ const KNOWN_TOOLS = new Set([
   'generate_proposal',
   'save_proposal',
   'prepare_outreach',
+  'supervisor_get_capabilities',
   'supervisor_execute_objective',
 ]);
 
@@ -492,10 +493,17 @@ export const ACTION_TOOLS = [
     },
   },
 
+
+  {
+    type: 'function',
+    name: 'supervisor_get_capabilities',
+    description: 'Read-only discovery of the actual registered specialist catalog, allowed tool names, concurrency limits and per-tool approval requirements. Call this before composing a supervisor plan; never invent tool names.',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
   {
     type: 'function',
     name: 'supervisor_execute_objective',
-    description: 'Execute an explicit dependency-aware objective plan using bounded specialists. This action ALWAYS pauses for human approval before execution. Repository changes must use repair/* branches, CI runs require approval, pull requests are draft-only, and production deploy/merge/payment/email-send actions are forbidden.',
+    description: 'Use supervisor_get_capabilities to discover registered specialist ids and tool names, then execute an explicit dependency-aware objective plan using only those tools. This action ALWAYS pauses for human approval before execution. Repository changes must use repair/* branches, CI runs require approval, pull requests are draft-only, and production deploy/merge/payment/email-send actions are forbidden.',
     parameters: {
       type: 'object',
       properties: {
