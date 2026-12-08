@@ -72,6 +72,18 @@ describe('agent/ai', () => {
     expect(isKnownTool('save_opportunity')).toBe(true);
   });
 
+  it('always requires approval for tenant workspace writes and test execution', () => {
+    expect(isKnownTool('workspace_list_files')).toBe(true);
+    expect(isKnownTool('workspace_read_file')).toBe(true);
+    expect(isKnownTool('workspace_write_file')).toBe(true);
+    expect(isKnownTool('workspace_search')).toBe(true);
+    expect(isKnownTool('workspace_run_check')).toBe(true);
+    expect(ACTION_TOOLS.some((tool) => tool.name === 'workspace_write_file')).toBe(true);
+    expect(ACTION_TOOLS.some((tool) => tool.name === 'workspace_run_check')).toBe(true);
+    expect(isSensitive('workspace_write_file', { path: 'src/app.js' })).toBe(true);
+    expect(isSensitive('workspace_run_check', { check: 'unit' })).toBe(true);
+  });
+
   it('isSensitive respects HUMAN_APPROVAL_REQUIRED', () => {
     process.env.HUMAN_APPROVAL_REQUIRED = 'false';
     // isSensitive reads config which may be cached — just assert the function runs

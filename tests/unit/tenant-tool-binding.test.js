@@ -24,6 +24,8 @@ process.env.AI_PROVIDER = 'stub';
 // which is correct. Point it at the loopback origin this test serves from so the
 // tool path can run without weakening the policy itself.
 process.env.CONTROL_BROWSER_ALLOWLIST = '127.0.0.1';
+// Explicit test-only exception for the ephemeral local HTTP fixture; production stays blocked.
+process.env.CONTROL_BROWSER_ALLOW_LOOPBACK_TEST_TARGETS = 'true';
 
 const db = await import('../../database/index.js');
 db.migrate();

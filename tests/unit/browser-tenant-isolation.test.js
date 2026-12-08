@@ -18,6 +18,10 @@ process.env.BROWSER_USER_DATA_DIR = path.join(tmpRoot, 'profiles');
 process.env.BROWSER_TENANT_ISOLATION = '1';
 process.env.BROWSER_MAX_TENANT_CONTEXTS = '8';
 process.env.BROWSER_CONTEXT_IDLE_TIMEOUT_MS = '60000';
+process.env.NODE_ENV = 'test';
+process.env.CONTROL_BROWSER_ALLOWLIST = '127.0.0.1';
+// This file uses an ephemeral loopback HTTP server only as an isolated test fixture.
+process.env.CONTROL_BROWSER_ALLOW_LOOPBACK_TEST_TARGETS = 'true';
 
 const { withTenant, withTask, isValidTenantId, isValidTaskId, requireTenantId, requireTaskId, currentTenantId, currentTaskId, TenantScopeError, TaskScopeError } =
   await import('../../browser/tenant-context.js');

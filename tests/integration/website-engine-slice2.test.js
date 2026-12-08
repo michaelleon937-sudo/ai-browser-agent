@@ -3,6 +3,11 @@ import http from 'node:http';
 import { createWebsiteSlice2Spec, renderWebsiteSlice2Html, evaluateWebsiteRuntimeQa } from '../../website-engine/slice2.js';
 import browser from '../../browser/index.js';
 
+// The test's ephemeral localhost server is a fixture, never a production target.
+process.env.NODE_ENV = 'test';
+process.env.CONTROL_BROWSER_ALLOWLIST = '127.0.0.1';
+process.env.CONTROL_BROWSER_ALLOW_LOOPBACK_TEST_TARGETS = 'true';
+
 let server;
 let port;
 
