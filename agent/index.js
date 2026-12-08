@@ -303,9 +303,9 @@ async function runAgentInternal({ taskId, goal: providedGoal, onEvent, runId: pr
  */
 export async function runAgent(options = {}) {
   const tenantId = currentTenantId() || LEGACY_TENANT;
-  const taskPart = String(options.taskId || 'ad-hoc');
-  const runPart = String(options.runId || randomUUID());
-  const browserTaskScope = taskPart + '.' + runPart;
+  const taskPart = String(options.taskId || 'ad-hoc').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 16);
+  const runPart = String(options.runId || randomUUID()).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 36);
+  const browserTaskScope = `${taskPart}-${runPart}`;
 
   return withTenant(tenantId, () => withTask(browserTaskScope, async () => {
     try {
