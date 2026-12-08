@@ -577,7 +577,8 @@ export function isSensitive(tool, args = {}, observation = null) {
   if (tool === 'browser_type' || tool === 'browser_fill') {
     const text = String(args?.text || args?.value || '');
     const digits = text.replace(/\D/g, '');
-    if (/password|credit.?card|ssn|cvv|card.?number|social security/i.test(text)
+    if (/password|credit.?card|ssn|cvv|card.?number|security code|expiration/i.test(targetText)
+      || /password|credit.?card|ssn|cvv|card.?number|social security/i.test(text)
       || /\b\d{3}-?\d{2}-?\d{4}\b/.test(text)
       || (digits.length >= 13 && digits.length <= 19)
       || HIGH_IMPACT_PAGE.test(pageText)) return true;

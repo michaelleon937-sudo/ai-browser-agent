@@ -98,6 +98,11 @@ describe('agent/ai', () => {
     expect(isSensitive('browser_type', { target: 'e1', text: '123-45-6789' }, { elements: [] })).toBe(true);
   });
 
+  it('requires approval for short numeric values entered into CVV/security-code fields', () => {
+    const observation = { elements: [{ ref: 'e1', role: 'textbox', label: 'CVV' }] };
+    expect(isSensitive('browser_fill', { target: 'e1', value: '123' }, observation)).toBe(true);
+  });
+
   it('requires approval for data entry and option changes on payment pages', () => {
     const observation = { url: 'https://shop.example/checkout', visibleText: 'Payment method' };
     expect(isSensitive('browser_type', { target: 'e1', text: 'Jane Doe' }, observation)).toBe(true);
