@@ -2,6 +2,7 @@
 export function buildSupervisorObjectiveInput({ args = {}, context = {} } = {}) {
   const objective = typeof args.objective === 'string' ? args.objective.trim() : '';
   if (!objective) throw new Error('supervisor objective is required');
+  if (!context.taskId) throw new Error('supervisor objective execution requires a durable task context');
   const resume = args.resume === true;
   if (!resume && !Array.isArray(args.plan?.steps)) {
     throw new Error('supervisor objective requires plan.steps unless resuming a saved task');

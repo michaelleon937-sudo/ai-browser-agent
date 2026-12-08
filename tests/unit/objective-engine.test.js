@@ -234,6 +234,14 @@ describe('supervisor objective approval scope', () => {
     expect(input.resume).toBe(false);
   });
 
+  it('requires durable task context before starting an objective', async () => {
+    const { buildSupervisorObjectiveInput } = await import('../../orchestration/supervisor-approval.js');
+    expect(() => buildSupervisorObjectiveInput({
+      args: { objective: 'Repair a repository', plan: { steps: [{ id: 'branch', tool: 'github.create_repair_branch' }] } },
+      context: {},
+    })).toThrow(/durable task context/);
+  });
+
   it('rejects step approvals on initial execution and rejects a new plan on resume', async () => {
     const { buildSupervisorObjectiveInput } = await import('../../orchestration/supervisor-approval.js');
     expect(() => buildSupervisorObjectiveInput({

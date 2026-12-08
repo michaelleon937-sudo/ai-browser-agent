@@ -69,7 +69,7 @@ describe('agent supervisor objective action', () => {
     const result = await executeAction({
       tool: 'supervisor_execute_objective',
       args: { objective: 'Fix a repository bug', plan: { steps: proposedSteps }, maxSteps: 8 },
-    }, { humanApproved: true });
+    }, { humanApproved: true, taskId: 'task-supervisor-1' });
 
     expect(buildPlanMock).toHaveBeenCalledWith({
       objective: 'Fix a repository bug',
@@ -80,7 +80,7 @@ describe('agent supervisor objective action', () => {
       objective: 'Fix a repository bug',
       plan: validatedPlan,
       approvedStepIds: [],
-      taskId: null,
+      taskId: 'task-supervisor-1',
       resume: false,
       maxSteps: 8,
     }), expect.any(Object));

@@ -17,6 +17,7 @@ import { webSearch } from '../integrations/web-search.js';
 import { buildOutreachDraft } from '../integrations/outreach-prep.js';
 import { hasCompletionEvidence } from './completion-evidence.js';
 import { buildSupervisorObjectiveInput } from '../orchestration/supervisor-approval.js';
+import { resolveAgentTaskContext } from './task-context.js';
 import { runObjective, buildObjectivePlanFromProposal, listDefaultSpecialists } from '../orchestration/objective-engine.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -32,14 +33,15 @@ export function cancelRun(runId) {
 }
 
 export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: providedRunId } = {}) {
-  const task = taskId ? tasks.get(taskId) : null;
-  const goal = providedGoal || task?.goal;
-  if (!goal) throw new Error('runAgent requires either taskId or goal');
+  const { task, goal, existingRun } = resolveAgentTaskContext({
+    taskId,
+    goal: providedGoal,
+    runId: providedRunId,
+    tasksStore: tasks,
+    runsStore: runs,
+  });
 
-  let run;
-  if (providedRunId) run = runs.get(providedRunId);
-  else if (task) run = runs.start({ taskId: task.id });
-  else run = runs.start({ taskId: 'ad-hoc' });
+  const run = existingRun || runs.start({ taskId: task.id });
   if (!run) throw new Error('Failed to start run');
   const runKey = String(run.id);
   if (activeRunControllers.has(runKey)) throw new Error('run is already active in this process');
