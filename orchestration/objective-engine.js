@@ -113,9 +113,15 @@ export function verifyObjectiveDependencies({ expectedSteps = [], dependencies =
     const problems = [];
     if (!id || result === undefined || result === null) {
       problems.push('missing dependency result');
-    } else if (typeof result !== 'object' || Array.isArray(result) || Object.keys(result).length === 0) {
+    } else if (typeof result !== 'object' || Array.isArray(result)) {
       problems.push('result is not a non-empty structured artifact');
     } else {
+      const metadataKeys = new Set([
+        'agentId', 'ok', 'status', 'stepId', 'tool', 'attempt',
+        'error', 'reason', 'requiresHumanApproval', 'externalSideEffect',
+      ]);
+      const artifactKeys = Object.keys(result).filter((key) => !metadataKeys.has(key));
+      if (artifactKeys.length === 0) problems.push('result is not a non-empty structured artifact');
       if (result.ok === false) problems.push(result.error || 'executor reported ok=false');
       if (result.validation?.passed === false) problems.push('artifact validation failed');
       if (tool === 'website.generate') {
@@ -500,9 +506,9 @@ async function runObjectiveInternal(input = {}, options = {}) {
     issues: qualityTask?.result?.issues || [],
   };
   const status = requiresHumanApproval ? 'AWAITING_APPROVAL'
-    : qualityGate.status === 'BLOCKED' ? 'BLOCKED'
-      : qualityGate.status !== 'PASSED' ? 'FAILED'
-        : graph.counts.failed ? 'FAILED'
+    : graph.counts.failed ? 'FAILED'
+      : qualityGate.status === 'BLOCKED' ? 'BLOCKED'
+        : qualityGate.status !== 'PASSED' ? 'FAILED'
           : graph.counts.cancelled ? 'CANCELLED'
             : graph.counts.blocked ? (graph.counts.success ? 'PARTIALLY_COMPLETED' : 'BLOCKED')
               : 'COMPLETED';

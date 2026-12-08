@@ -270,7 +270,7 @@ describe('Remote MCP Gateway', () => {
         service: 'mcp-gateway',
         transport: 'streamable-http',
         path: '/mcp',
-        toolCount: 140,
+        toolCount: 136,
       });
 
       const unauthorized = await fetch(`http://127.0.0.1:${port}/mcp`, {
@@ -320,6 +320,18 @@ describe('Remote MCP Gateway', () => {
       await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
     }
   });
+});
+
+describe('MCP agent-to-agent messaging tools', () => {
+  let MCP_TOOL_DEFINITIONS;
+  let createMcpServerInstance;
+
+  beforeEach(async () => {
+    registeredTools.length = 0;
+    invokeControlTool.mockClear();
+    ({ MCP_TOOL_DEFINITIONS, createMcpServerInstance } = await import('../../mcp/server.js'));
+    createMcpServerInstance();
+  });
 
   it('registers send, inbox, outbox and acknowledgement tools through Control', () => {
     const names = MCP_TOOL_DEFINITIONS.map((tool) => tool.mcpName);
@@ -331,6 +343,7 @@ describe('Remote MCP Gateway', () => {
       const definition = MCP_TOOL_DEFINITIONS.find((tool) => tool.mcpName === name);
       expect(definition.controlName.startsWith('agent.message_')).toBe(true);
       expect(definition.inputSchema.additionalProperties).toBe(false);
+      expect(definition.inputSchema.properties).not.toHaveProperty('idempotencyKey');
     }
   });
 
@@ -342,7 +355,7 @@ describe('Remote MCP Gateway', () => {
       senderAgentId: 'planner_agent',
       recipientAgentId: 'research_agent',
       payload: { objective: 'collect evidence' },
-    }, { headers: { 'idempotency-key': key } });
+    }, { requestInfo: { headers: { 'idempotency-key': key } } });
     expect(invokeControlTool).toHaveBeenCalledWith(expect.objectContaining({
       toolName: 'agent.message_send',
       idempotencyKey: key,

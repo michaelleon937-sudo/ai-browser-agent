@@ -87,6 +87,16 @@ describe('independent objective QA', () => {
     expect(result.issues).toHaveLength(2);
   });
 
+  it('rejects metadata-only executor wrappers as empty artifacts', async () => {
+    const { verifyObjectiveDependencies } = await import('../../orchestration/objective-engine.js');
+    const result = verifyObjectiveDependencies({
+      expectedSteps: [{ id: 'empty', tool: 'revenue.intelligence' }],
+      dependencies: { empty: { agentId: 'specialist_revenue_intelligence', ok: true } },
+    });
+    expect(result.passed).toBe(false);
+    expect(result.issues[0].problems).toContain('result is not a non-empty structured artifact');
+  });
+
   it('requires website preview and a validated non-published creative artifact', async () => {
     const { verifyObjectiveDependencies } = await import('../../orchestration/objective-engine.js');
     const result = verifyObjectiveDependencies({
