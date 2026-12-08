@@ -57,7 +57,7 @@ describe('browser session creation cancellation', () => {
         await new Promise((resolve) => { releaseActive = resolve; });
       });
 
-      await waitUntil(() => Boolean(registry.getSession('shutdown-owner')));
+      await waitUntil(() => typeof releaseActive === 'function');
       const queuedOperation = withTenant('shutdown-waiter', async () => {
         await browserApi.navigate(pageUrl);
         return 'must-not-run';
@@ -93,7 +93,7 @@ describe('browser session creation cancellation', () => {
         await browserApi.navigate(pageUrl);
         await new Promise((resolve) => { releaseActive = resolve; });
       });
-      await waitUntil(() => Boolean(registry.getSession('tenant-owner')));
+      await waitUntil(() => typeof releaseActive === 'function');
 
       const queuedOperation = withTenant('tenant-to-close', async () => {
         await browserApi.navigate(pageUrl);
