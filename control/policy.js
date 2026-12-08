@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { lookup as dnsLookup } from "node:dns/promises";
 
 // control/policy.js
 // Deny-by-default Control policy. Forbidden actions are never registered.
@@ -55,7 +56,7 @@ function isBlockedIpv4(host) {
     (a === 100 && b >= 64 && b <= 127) ||
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) ||
+    (a === 192 && (b === 168 || b === 0 || (b === 88 && c === 99) || (b === 31 && c === 196) || (b === 52 && c === 193) || (b === 175 && c === 48))) ||
     (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
     (a === 203 && b === 0 && c === 113) ||
     (a === 255 && b === 255 && c === 255 && d === 255);
@@ -101,5 +102,34 @@ export function checkBrowserHost(url, { requireAllowlist = true } = {}) {
     return { allow:true, status:200, reason:'ok' };
   } catch {
     return { allow:false, status:400, reason:'invalid URL' };
+  }
+}
+
+
+/**
+ * Validate the URL and resolve its hostname before Chromium requests it.
+ * Reject any private/reserved answer (including mixed public/private DNS) and
+ * fail closed when DNS cannot be resolved. `lookupHost` is injectable for tests.
+ */
+export async function checkBrowserRequest(url, { requireAllowlist = true, lookupHost = dnsLookup } = {}) {
+  const decision = checkBrowserHost(url, { requireAllowlist });
+  if (!decision.allow) return decision;
+  try {
+    const host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+    if (isIP(host)) return decision;
+    const addresses = await lookupHost(host, { all: true, verbatim: true });
+    if (!Array.isArray(addresses) || addresses.length === 0) {
+      return { allow:false, status:403, reason:'hostname did not resolve to a public address' };
+    }
+    for (const record of addresses) {
+      const address = String(record?.address || '').toLowerCase();
+      const version = isIP(address);
+      if (!version || (version === 4 && isBlockedIpv4(address)) || (version === 6 && isBlockedIpv6(address))) {
+        return { allow:false, status:403, reason:'hostname resolves to a non-public IP range' };
+      }
+    }
+    return decision;
+  } catch {
+    return { allow:false, status:403, reason:'hostname could not be safely resolved' };
   }
 }

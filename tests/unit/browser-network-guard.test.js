@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { checkBrowserHost } from "../../control/policy.js";
+import { checkBrowserHost, checkBrowserRequest } from "../../control/policy.js";
 import { installRequestGuard } from "../../browser/index.js";
 
 afterEach(() => {
@@ -36,13 +36,42 @@ describe("browser host policy", () => {
   });
 });
 
+describe("DNS-aware browser request policy", () => {
+  it("rejects DNS answers that point to private or reserved networks", async () => {
+    vi.stubEnv("CONTROL_BROWSER_ALLOWLIST", "example.com");
+    for (const address of ["127.0.0.1", "10.1.2.3", "169.254.169.254", "192.168.0.1", "::1", "fc00::1", "fe80::1"]) {
+      const decision = await checkBrowserRequest("https://example.com/", { lookupHost: async () => [{ address }] });
+      expect(decision.allow, address).toBe(false);
+    }
+  });
+
+  it("rejects mixed public/private DNS answers and DNS failures", async () => {
+    vi.stubEnv("CONTROL_BROWSER_ALLOWLIST", "example.com");
+    const mixed = await checkBrowserRequest("https://example.com/", { lookupHost: async () => [
+      { address: "93.184.216.34" }, { address: "10.0.0.1" },
+    ] });
+    expect(mixed.allow).toBe(false);
+    const failure = await checkBrowserRequest("https://example.com/", { lookupHost: async () => { throw new Error("NXDOMAIN"); } });
+    expect(failure.allow).toBe(false);
+  });
+
+  it("allows a hostname only when every DNS answer is public", async () => {
+    vi.stubEnv("CONTROL_BROWSER_ALLOWLIST", "example.com");
+    const decision = await checkBrowserRequest("https://example.com/", { lookupHost: async () => [
+      { address: "93.184.216.34" }, { address: "2606:2800:220:1:248:1893:25c8:1946" },
+    ] });
+    expect(decision.allow).toBe(true);
+  });
+});
+
 describe("per-page browser request guard", () => {
   it("installs once and blocks disallowed redirects and private subresources", async () => {
     vi.stubEnv("CONTROL_BROWSER_ALLOWLIST", "example.com");
     const handlers = [];
     const page = { route: vi.fn(async (pattern, handler) => { handlers.push({ pattern, handler }); }) };
-    await installRequestGuard(page);
-    await installRequestGuard(page);
+    const validateRequest = async (url, options) => checkBrowserHost(url, options);
+    await installRequestGuard(page, { validateRequest });
+    await installRequestGuard(page, { validateRequest });
     expect(page.route).toHaveBeenCalledTimes(1);
     expect(handlers[0].pattern).toBe("**/*");
     const handler = handlers[0].handler;

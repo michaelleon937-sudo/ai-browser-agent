@@ -19,7 +19,7 @@ import fs from 'node:fs';
 import { config } from '../config/index.js';
 import { currentTenantId, currentTaskId, withTenant, withTask, requireTenantId } from './tenant-context.js';
 import { withTenantPage, listSessions, closeAll as closeAllTenantSessions } from './session-registry.js';
-import { checkBrowserHost } from '../control/policy.js';
+import { checkBrowserRequest } from '../control/policy.js';
 
 
 let browserInstance = null;
@@ -29,14 +29,14 @@ let launching = null;
 const guardedPages = new WeakSet();
 
 /** Install once per page, before navigation, to guard redirects and requests. */
-export async function installRequestGuard(page) {
+export async function installRequestGuard(page, { validateRequest = checkBrowserRequest } = {}) {
   if (!page || typeof page.route !== 'function' || guardedPages.has(page)) return;
   await page.route('**/*', async (route) => {
     const request = route.request();
     const requestUrl = request.url();
     if (/^(?:about:blank|data:|blob:)/i.test(requestUrl)) return route.continue();
     const isNavigationRequest = typeof request.isNavigationRequest === 'function' && request.isNavigationRequest();
-    const decision = checkBrowserHost(requestUrl, { requireAllowlist: isNavigationRequest });
+    const decision = await validateRequest(requestUrl, { requireAllowlist: isNavigationRequest });
     if (!decision.allow) return route.abort('blockedbyclient');
     return route.continue();
   });
