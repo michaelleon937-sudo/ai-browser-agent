@@ -48,6 +48,13 @@ describe('agent/ai', () => {
     expect(resolveLikelyClickTarget({ target: 'input[name=email]' }, ACTION_TOOLS)).toBeNull();
   });
 
+  it('allows supervisor resume calls to omit a new plan while requiring an objective', () => {
+    const tool = ACTION_TOOLS.find((item) => item.name === 'supervisor_execute_objective');
+    expect(tool.parameters.required).toEqual(['objective']);
+    expect(tool.parameters.properties.resume).toBeTruthy();
+    expect(tool.parameters.properties.plan).toBeTruthy();
+  });
+
   it('exposes ACTION_TOOLS with name and parameters', () => {
     expect(Array.isArray(ACTION_TOOLS)).toBe(true);
     expect(ACTION_TOOLS.length).toBeGreaterThan(10);

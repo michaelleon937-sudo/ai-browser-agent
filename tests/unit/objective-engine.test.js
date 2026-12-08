@@ -168,25 +168,30 @@ describe('GitHub CI dependency handoff', () => {
     const registry = createAgentRegistry([{
       id: 'specialist_software_engineering',
       capabilities: ['software_engineering'],
-      allowedTools: ['github.create_repair_branch', 'github.run_tests', 'github.get_test_results'],
-      requiresApprovalFor: ['github.create_repair_branch', 'github.run_tests'],
+      allowedTools: ['github.create_repair_branch', 'github.modify_file', 'github.run_tests', 'github.get_test_results', 'github.create_pull_request'],
+      requiresApprovalFor: ['github.create_repair_branch', 'github.modify_file', 'github.run_tests', 'github.create_pull_request'],
       handlers: {
         'github.create_repair_branch': async (args) => ({ ok: true, branch: args.branch, baseBranch: 'main', headSha: 'base-sha' }),
+        'github.modify_file': async (args) => ({ ok: true, branch: args.branch, path: args.path, sha: 'edit-sha' }),
         'github.run_tests': async (args) => ({ ok: true, dispatched: false, reused: true, workflow: 'verify.yml', ref: args.ref, headSha: 'head-sha', runId: 77, dispatchedAt: '2026-12-07T00:00:00.000Z' }),
         'github.get_test_results': async (args) => {
           calls.push(args);
           return { ok: true, run: { id: args.runId, status: 'completed', conclusion: 'success', headBranch: args.ref, headSha: args.headSha }, jobs: [] };
         },
+        'github.create_pull_request': async (args) => ({ ok: true, draft: true, merged: false, branch: args.branch, url: 'https://example.invalid/pr/1' }),
       },
     }]);
     const plan = buildObjectivePlanFromProposal({ objective: 'Repair the repository and verify it', proposedSteps: [
       { id: 'branch', tool: 'github.create_repair_branch', args: { branch: 'repair/fix-one' }, dependsOn: [] },
-      { id: 'ci', tool: 'github.run_tests', args: {}, dependsOn: ['branch'] },
+      { id: 'edit', tool: 'github.modify_file', args: { path: 'src/fix.js', content: 'fixed', message: 'fix bug' }, dependsOn: ['branch'] },
+      { id: 'ci', tool: 'github.run_tests', args: {}, dependsOn: ['edit'] },
       { id: 'results', tool: 'github.get_test_results', args: {}, dependsOn: ['ci'] },
+      { id: 'pr', tool: 'github.create_pull_request', args: { title: 'Fix bug', body: 'Verified fix' }, dependsOn: ['results'] },
     ] });
-    const result = await runObjective({ plan, approvedStepIds: ['branch', 'ci'] }, { registry });
+    const result = await runObjective({ plan, approvedStepIds: ['branch', 'edit', 'ci', 'pr'] }, { registry });
     expect(result.status).toBe('COMPLETED');
     expect(calls[0]).toMatchObject({ ref: 'repair/fix-one', after: '2026-12-07T00:00:00.000Z', headSha: 'head-sha', runId: 77, waitForCompletionMs: 180000, requireSuccess: true });
+    expect(result.results.find((step) => step.stepId === 'pr').result.branch).toBe('repair/fix-one');
   });
 });
 describe('supervisor capability discovery contracts', () => {
@@ -194,7 +199,7 @@ describe('supervisor capability discovery contracts', () => {
     const software = listDefaultSpecialists().find((specialist) => specialist.id === 'specialist_software_engineering');
     expect(software.toolGuidance['github.create_repair_branch'].requiredArgs).toEqual(['branch']);
     expect(software.toolGuidance['github.modify_file'].requiredArgs).toEqual(['path', 'content', 'message']);
-    expect(software.toolGuidance['github.modify_file'].optionalArgs).toContain('branch');
+    expect(software.toolGuidance['github.modify_file'].dependencyArgs).toEqual(['branch']);
     expect(software.toolGuidance['github.get_test_results'].optionalArgs).toContain('headSha');
     expect(software.toolGuidance['github.create_pull_request'].constraints).toContain('Creates or reuses a draft PR only.');
   });
@@ -205,7 +210,8 @@ describe('objective planner argument contracts', () => {
     const tools = listObjectivePlanningTools();
     const modify = tools.find((tool) => tool.tool === 'github.modify_file');
     expect(modify.requiresApproval).toBe(true);
-    expect(modify.argumentGuidance.requiredArgs).toEqual(['branch', 'path', 'content', 'message']);
+    expect(modify.argumentGuidance.requiredArgs).toEqual(['path', 'content', 'message']);
+    expect(modify.argumentGuidance.dependencyArgs).toEqual(['branch']);
   });
 
   it('rejects model plans that omit required specialist arguments', () => {
@@ -226,6 +232,18 @@ describe('supervisor objective approval scope', () => {
     expect(input.approvedStepIds).toEqual([]);
     expect(input.taskId).toBe('task-approval-1');
     expect(input.resume).toBe(false);
+  });
+
+  it('rejects step approvals on initial execution and rejects a new plan on resume', async () => {
+    const { buildSupervisorObjectiveInput } = await import('../../orchestration/supervisor-approval.js');
+    expect(() => buildSupervisorObjectiveInput({
+      args: { objective: 'Repair a repository', plan: { steps: [{ id: 'branch', tool: 'github.create_repair_branch' }] }, approvedStepIds: ['branch'] },
+      context: { taskId: 'task-approval-1' },
+    })).toThrow(/only be supplied when resuming/i);
+    expect(() => buildSupervisorObjectiveInput({
+      args: { objective: 'Repair a repository', resume: true, plan: { steps: [] }, approvedStepIds: ['branch'] },
+      context: { taskId: 'task-approval-1' },
+    })).toThrow(/must not include a new plan/i);
   });
 
   it('resumes the original task only with explicitly approved step IDs', async () => {

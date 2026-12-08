@@ -90,14 +90,26 @@ function createDefaultAgentRegistry() {
 
 const defaultRegistry = createDefaultAgentRegistry();
 
+const DEPENDENCY_ARGUMENT_SOURCES = {
+  'github.modify_file': { branch: ['github.create_repair_branch'] },
+  'github.run_tests': { ref: ['github.create_repair_branch', 'github.modify_file'] },
+  'github.get_test_results': {
+    ref: ['github.run_tests'], after: ['github.run_tests'],
+    headSha: ['github.run_tests'], runId: ['github.run_tests'],
+  },
+  'github.create_pull_request': {
+    branch: ['github.create_repair_branch', 'github.modify_file', 'github.run_tests', 'github.get_test_results'],
+  },
+};
+
 const toolGuidance = {
   'github.inspect_repository': { optionalArgs: ['owner', 'repo', 'ref'], description: 'Read-only repository metadata and workflow discovery.' },
   'github.read_file': { requiredArgs: ['path'], optionalArgs: ['ref'], description: 'Read a repository file without changing it.' },
   'github.create_repair_branch': { requiredArgs: ['branch'], example: { branch: 'repair/fix-description' }, constraints: ['Use a deterministic repair/<slug> branch name.', 'The branch is based on the repository default branch.', 'Never target the default branch.'] },
-  'github.modify_file': { requiredArgs: ['path', 'content', 'message'], optionalArgs: ['branch'], constraints: ['branch must be repair/<slug>; it may be inherited from a successful create_repair_branch dependency.', 'force writes are forbidden.', 'identical content is treated as a no-op.'] },
-  'github.run_tests': { optionalArgs: ['ref'], constraints: ['ref is required at execution and may be inherited from a successful repair-branch dependency.', 'CI dispatch is approval-gated.', 'A matching in-progress run for the exact head SHA is reused.'] },
-  'github.get_test_results': { optionalArgs: ['ref', 'after', 'headSha', 'runId', 'waitForCompletionMs', 'requireSuccess'], constraints: ['Bind polling to the exact headSha and runId returned by github.run_tests when available.', 'waitForCompletionMs is capped at 180000.', 'Set requireSuccess=true before QA.'] },
-  'github.create_pull_request': { requiredArgs: ['title', 'body'], optionalArgs: ['branch'], constraints: ['branch may be inherited from a successful repair-branch dependency.', 'Creates or reuses a draft PR only.', 'Never merge.'] },
+  'github.modify_file': { requiredArgs: ['path', 'content', 'message'], dependencyArgs: ['branch'], constraints: ['branch may be derived from a direct github.create_repair_branch dependency.', 'branch must be repair/<slug>.', 'force writes are forbidden.', 'identical content is treated as a no-op.'] },
+  'github.run_tests': { dependencyArgs: ['ref'], constraints: ['ref must be supplied or derived from a direct github.create_repair_branch/github.modify_file dependency.', 'CI dispatch is approval-gated.', 'A matching in-progress run for the exact head SHA is reused.'] },
+  'github.get_test_results': { dependencyArgs: ['ref', 'after', 'headSha', 'runId'], optionalArgs: ['ref', 'after', 'headSha', 'runId', 'waitForCompletionMs', 'requireSuccess'], constraints: ['Derive ref, after, headSha and runId from a direct github.run_tests dependency when available.', 'Bind polling to the exact headSha and runId returned by github.run_tests.', 'waitForCompletionMs is capped at 180000.', 'Set requireSuccess=true before QA.'] },
+  'github.create_pull_request': { requiredArgs: ['title', 'body'], dependencyArgs: ['branch'], constraints: ['branch may be derived from a direct github.create_repair_branch/github.modify_file/github.run_tests/github.get_test_results dependency.', 'Creates or reuses a draft PR only.', 'Never merge.'] },
 };
 
 export function listDefaultSpecialists() {
@@ -310,6 +322,10 @@ export function buildObjectivePlanFromProposal({ objective, proposedSteps, maxSt
   const limit = Math.max(2, Math.min(Number(maxSteps) || 8, 12));
   if (proposedSteps.length > limit - 1) throw new Error(`model planner exceeded the ${limit - 1}-step work budget`);
   const seen = new Set();
+  const proposedById = new Map(proposedSteps.map((candidate, index) => [
+    clean(candidate?.id) || `model_step_${index + 1}`,
+    candidate,
+  ]));
   const steps = proposedSteps.map((candidate, index) => {
     const tool = clean(candidate?.tool);
     if (!tool || !defs[tool] || tool === 'quality.verify') throw new Error(`model planner selected an unsupported tool: ${tool || '(empty)'}`);
@@ -319,16 +335,22 @@ export function buildObjectivePlanFromProposal({ objective, proposedSteps, maxSt
     seen.add(id);
     const args = candidate?.args ?? {};
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error(`model planner returned invalid args for ${id}`);
-    const missingArgs = (toolGuidance[tool]?.requiredArgs || []).filter((name) =>
-      !Object.prototype.hasOwnProperty.call(args, name)
-      || args[name] === null
-      || args[name] === undefined
-      || (typeof args[name] === 'string' && !args[name].trim()));
-    if (missingArgs.length) throw new Error(`model planner omitted required args for ${tool}: ${missingArgs.join(', ')}`);
     const dependsOn = candidate?.dependsOn ?? [];
     if (!Array.isArray(dependsOn) || dependsOn.some((value) => typeof value !== 'string')) {
       throw new Error(`model planner returned invalid dependencies for ${id}`);
     }
+    const dependencyTools = dependsOn.map((dependencyId) => clean(proposedById.get(dependencyId)?.tool)).filter(Boolean);
+    const hasArgument = (name) => Object.prototype.hasOwnProperty.call(args, name)
+      && args[name] !== null
+      && args[name] !== undefined
+      && !(typeof args[name] === 'string' && !args[name].trim());
+    const canDeriveArgument = (name) => (DEPENDENCY_ARGUMENT_SOURCES[tool]?.[name] || [])
+      .some((sourceTool) => dependencyTools.includes(sourceTool));
+    const missingArgs = [
+      ...(toolGuidance[tool]?.requiredArgs || []).filter((name) => !hasArgument(name)),
+      ...(toolGuidance[tool]?.dependencyArgs || []).filter((name) => !hasArgument(name) && !canDeriveArgument(name)),
+    ];
+    if (missingArgs.length) throw new Error(`model planner omitted required args for ${tool}: ${[...new Set(missingArgs)].join(', ')}`);
     const capability = defs[tool].capability;
     const agentId = defaultRegistry.resolve({ capability, tool });
     if (!agentId) throw new Error(`no registered specialist is authorized for ${tool}`);
@@ -469,9 +491,12 @@ export async function runObjective(input = {}, options = {}) {
       const args = { ...(step.args || {}) };
       const dependencyResults = Object.values(context.dependencies || {});
       if (['github.modify_file', 'github.run_tests', 'github.create_pull_request'].includes(step.tool)) {
-        const branchSource = dependencyResults.find((value) => value?.branch && value?.baseBranch);
-        if (branchSource && !args.branch) args.branch = branchSource.branch;
-        if (step.tool === 'github.run_tests' && branchSource && !args.ref) args.ref = branchSource.branch;
+        const branchSource = dependencyResults.find((value) => value?.branch)
+          || dependencyResults.find((value) => value?.ref)
+          || dependencyResults.find((value) => value?.run?.headBranch);
+        const derivedBranch = branchSource?.branch || branchSource?.ref || branchSource?.run?.headBranch;
+        if (derivedBranch && !args.branch) args.branch = derivedBranch;
+        if (step.tool === 'github.run_tests' && derivedBranch && !args.ref) args.ref = derivedBranch;
       }
       if (step.tool === 'github.get_test_results') {
         const dispatch = dependencyResults.find((value) => (value?.dispatched || value?.reused) && value?.workflow === 'verify.yml');

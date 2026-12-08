@@ -57,7 +57,7 @@ describe('agent supervisor objective action', () => {
     expect(runObjectiveMock).not.toHaveBeenCalled();
   });
 
-  it('executes only the validated plan that was presented for human approval', async () => {
+  it('does not turn the outer supervisor approval into blanket specialist-step approval', async () => {
     const proposedSteps = [
       { id: 'inspect', tool: 'github.inspect_repository', args: {} },
       { id: 'branch', tool: 'github.create_repair_branch', args: { branch: 'repair/fix-bug' }, dependsOn: ['inspect'] },

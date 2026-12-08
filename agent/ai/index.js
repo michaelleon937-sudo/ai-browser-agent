@@ -497,7 +497,7 @@ export const ACTION_TOOLS = [
   {
     type: 'function',
     name: 'supervisor_get_capabilities',
-    description: 'Read-only discovery of the registered specialist catalog, allowed tool names, required and optional arguments, examples, safety constraints, concurrency limits and per-tool approval requirements. Call this before composing a supervisor plan; never invent tools or arguments.',
+    description: 'Read-only discovery of the actual registered specialist catalog, allowed tool names, concurrency limits and per-tool approval requirements. Call this before composing a supervisor plan; never invent tool names.',
     parameters: { type: 'object', properties: {}, required: [] },
   },
   {
@@ -531,10 +531,10 @@ export const ACTION_TOOLS = [
         maxSteps: { type: 'number', description: 'Optional bounded maximum number of objective steps.' },
         maxConcurrency: { type: 'number', description: 'Optional bounded parallelism.' },
         maxRetries: { type: 'number', description: 'Optional bounded retry count.' },
-        approvedStepIds: { type: 'array', items: { type: 'string' }, description: 'Explicitly human-approved gated step IDs only. Never populate automatically.' },
+        approvedStepIds: { type: 'array', items: { type: 'string' }, description: 'Only for resume=true, and only step IDs explicitly approved by a human. Never populate automatically.' },
         resume: { type: 'boolean', description: 'Resume the same durable objective task after an approval pause; requires the existing task context and omits a new plan.' },
       },
-      required: ['objective', 'plan'],
+      required: ['objective'],
     },
   },
 ];

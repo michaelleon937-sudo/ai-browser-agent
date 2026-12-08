@@ -13,8 +13,15 @@ export function buildSupervisorObjectiveInput({ args = {}, context = {} } = {}) 
     throw new Error('approvedStepIds must be an array of explicitly approved step IDs');
   }
   const approvedStepIds = [...new Set((args.approvedStepIds || []).map((id) => String(id).trim()))];
+  if (approvedStepIds.length > 12) throw new Error('approvedStepIds exceeds the bounded objective step limit');
   if (approvedStepIds.some((id) => !/^[A-Za-z0-9_-]{1,64}$/.test(id))) {
     throw new Error('approvedStepIds contains an invalid step ID');
+  }
+  if (!resume && approvedStepIds.length) {
+    throw new Error('approvedStepIds may only be supplied when resuming after explicit human approval');
+  }
+  if (resume && args.plan !== undefined) {
+    throw new Error('resume must not include a new plan; use the saved task checkpoint');
   }
   return {
     objective,
