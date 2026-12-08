@@ -26,6 +26,7 @@ import { scheduleTask, unscheduleTask } from '../scheduler/index.js';
 import { listPending, listAll as listApprovals, recordDecision } from '../agent/approval.js';
 import { config } from '../config/index.js';
 import { createControlRouter } from '../control/index.js';
+import { buildA2AAgentCard } from '../control/a2a.js';
 import { mountMcp } from '../mcp/server.js';
 import { mountPaymentWebhooks } from '../integrations/payments/webhooks.js';
 import { withTenant, isValidTenantId } from '../browser/tenant-context.js';
@@ -64,6 +65,17 @@ export async function startDashboard() {
 
   // Control API: bearer CONTROL_TOKEN, deny-by-default, mounted BEFORE dashboard basic auth
   app.use('/api/control/v1', createControlRouter());
+
+  // A2A 1.0 discovery card is public; task execution remains behind Control auth.
+  app.get('/.well-known/agent-card.json', (req, res) => {
+    try {
+      const card = buildA2AAgentCard(req);
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      return res.json(card);
+    } catch {
+      return res.status(503).json({ ok: false, error: 'Set A2A_PUBLIC_URL to a valid public service origin.' });
+    }
+  });
 
   // Remote MCP gateway: its own bearer auth/host validation; health remains public.
   mountMcp(app);

@@ -2,12 +2,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { isKnownTool, ACTION_TOOLS, isSensitive, getProvider } from '../../agent/ai/index.js';
 import { resolveLikelyClickTarget } from '../../agent/ai/cloudflare.js';
+import { config } from '../../config/index.js';
 
 describe('agent/ai', () => {
   const originalEnv = { ...process.env };
+  const originalApproval = config.agent.humanApprovalRequired;
 
   afterEach(() => {
     process.env = { ...originalEnv };
+    config.agent.humanApprovalRequired = originalApproval;
   });
 
   it('exposes model-driven objective planning in Cloudflare and OpenAI-compatible providers', async () => {
@@ -45,6 +48,13 @@ describe('agent/ai', () => {
     expect(resolveLikelyClickTarget({ target: 'input[name=email]' }, ACTION_TOOLS)).toBeNull();
   });
 
+  it('allows supervisor resume calls to omit a new plan while requiring an objective', () => {
+    const tool = ACTION_TOOLS.find((item) => item.name === 'supervisor_execute_objective');
+    expect(tool.parameters.required).toEqual(['objective']);
+    expect(tool.parameters.properties.resume).toBeTruthy();
+    expect(tool.parameters.properties.plan).toBeTruthy();
+  });
+
   it('exposes ACTION_TOOLS with name and parameters', () => {
     expect(Array.isArray(ACTION_TOOLS)).toBe(true);
     expect(ACTION_TOOLS.length).toBeGreaterThan(10);
@@ -66,6 +76,37 @@ describe('agent/ai', () => {
     process.env.HUMAN_APPROVAL_REQUIRED = 'false';
     // isSensitive reads config which may be cached — just assert the function runs
     expect(typeof isSensitive('browser_type', { text: 'hello' })).toBe('boolean');
+  });
+
+  it('requires approval for accessible payment labels even when the visible button name is generic', () => {
+    const observation = {
+      url: 'https://shop.example/cart',
+      elements: [{ ref: 'e1', role: 'button', name: 'Continue', ariaLabel: 'Pay with card' }],
+    };
+    expect(isSensitive('browser_click', { target: 'e1' }, observation)).toBe(true);
+  });
+
+  it('requires approval when page text exposes card or payment context', () => {
+    const observation = { url: 'https://shop.example/order', visibleText: 'Enter your card number to pay' };
+    expect(isSensitive('browser_click', { target: 'e2' }, observation)).toBe(true);
+  });
+
+
+
+  it('requires approval before entering card numbers or other long numeric payment data', () => {
+    expect(isSensitive('browser_fill', { target: 'e1', value: '4111 1111 1111 1111' }, { elements: [] })).toBe(true);
+    expect(isSensitive('browser_type', { target: 'e1', text: '123-45-6789' }, { elements: [] })).toBe(true);
+  });
+
+  it('requires approval for short numeric values entered into CVV/security-code fields', () => {
+    const observation = { elements: [{ ref: 'e1', role: 'textbox', label: 'CVV' }] };
+    expect(isSensitive('browser_fill', { target: 'e1', value: '123' }, observation)).toBe(true);
+  });
+
+  it('requires approval for data entry and option changes on payment pages', () => {
+    const observation = { url: 'https://shop.example/checkout', visibleText: 'Payment method' };
+    expect(isSensitive('browser_type', { target: 'e1', text: 'Jane Doe' }, observation)).toBe(true);
+    expect(isSensitive('browser_select_option', { target: 'e2', value: 'cancel subscription' }, { elements: [{ ref: 'e2', label: 'Account action' }] })).toBe(true);
   });
 
   it('does not treat Phase 2/3 tools as sensitive', () => {
@@ -118,4 +159,59 @@ describe('agent/ai', () => {
     expect(isSensitive('generate_proposal', { opportunityId: 'x', sampleId: 'y' })).toBe(false);
     expect(isSensitive('save_proposal', { opportunityId: 'x', sampleId: 'y', pitch: 'z' })).toBe(false);
   });
+  it('requires approval for high-impact clicks identified by the current browser snapshot', () => {
+    config.agent.humanApprovalRequired = true;
+    const observation = { url: 'https://example.com/messages', title: 'Inbox', elements: [
+      { ref: 'e1', tag: 'button', role: 'button', name: 'Send message' },
+      { ref: 'e2', tag: 'button', role: 'button', name: 'View details' },
+    ] };
+    expect(isSensitive('browser_click', { target: 'e1' }, observation)).toBe(true);
+    expect(isSensitive('browser_click', { target: 'e2' }, observation)).toBe(false);
+  });
+
+  it('requires approval for blind clicks and submit-like selectors', () => {
+    config.agent.humanApprovalRequired = true;
+    expect(isSensitive('browser_click', { target: 'e9' })).toBe(true);
+    expect(isSensitive('browser_click', { target: 'button[type=submit]' }, { elements: [] })).toBe(true);
+  });
+
+  it('requires approval before Enter/Space can activate high-impact page actions', () => {
+    config.agent.humanApprovalRequired = true;
+    const observation = { url: 'https://example.com/account', title: 'Account', elements: [
+      { ref: 'e4', tag: 'button', role: 'button', name: 'Delete account' },
+    ] };
+    expect(isSensitive('browser_press', { key: 'Enter' }, observation)).toBe(true);
+    expect(isSensitive('browser_press', { key: 'Tab' }, observation)).toBe(false);
+  });
+
+  it('requires approval for all page JavaScript execution', () => {
+    config.agent.humanApprovalRequired = true;
+    expect(isSensitive('browser_evaluate', { fn: "document.querySelector('form').requestSubmit()" })).toBe(true);
+    expect(isSensitive('browser_evaluate', { fn: "fetch('/api/send', { method: 'POST' })" })).toBe(true);
+    expect(isSensitive('browser_evaluate', { fn: 'document.title' })).toBe(true);
+  });
+
+  it('requires approval for risky drag targets and obfuscated page mutation calls', () => {
+    config.agent.humanApprovalRequired = true;
+    const observation = { url: 'https://example.com/files', title: 'Files', elements: [
+      { ref: 'e1', tag: 'div', role: 'listitem', name: 'Report' },
+      { ref: 'e2', tag: 'button', role: 'button', name: 'Delete' },
+    ] };
+    expect(isSensitive('browser_drag', { startTarget: 'e1', endTarget: 'e2' }, observation)).toBe(true);
+    expect(isSensitive('browser_evaluate', { fn: "window['fetch']('/api/delete')" })).toBe(true);
+  });
+
+  it('does not let the global approval flag disable critical browser safeguards', () => {
+    config.agent.humanApprovalRequired = false;
+    const observation = { url: 'https://example.com/inbox', title: 'Inbox', elements: [
+      { ref: 'e1', role: 'button', name: 'Send message' },
+      { ref: 'e2', role: 'button', name: 'Open settings' },
+    ] };
+    expect(isSensitive('browser_click', { target: 'e1' }, observation)).toBe(true);
+    expect(isSensitive('browser_click', { target: 'e2' }, observation)).toBe(false);
+    expect(isSensitive('browser_evaluate', { fn: 'document.title' })).toBe(true);
+    expect(isSensitive('browser_drag', { startTarget: 'e1', endTarget: 'e2' }, observation)).toBe(true);
+    expect(isSensitive('supervisor_execute_objective', {})).toBe(true);
+  });
+
 });

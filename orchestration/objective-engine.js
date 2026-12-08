@@ -12,6 +12,7 @@ import { CAPABILITIES, selectCapabilities } from './capabilities.js';
 import { createAgentRegistry } from './agent-registry.js';
 import { createSpecialistFactory } from './specialist-factory.js';
 import { runTaskGraph, validateTaskGraph } from './task-graph.js';
+import { inspectRepository, readFile, createRepairBranch, modifyFile, runTests, getTestResults, createPullRequest } from '../control/tools/github.js';
 
 const clean = (value) => String(value ?? '').trim();
 const lower = (value) => clean(value).toLowerCase();
@@ -51,6 +52,13 @@ const defs = {
       return { ok: validation.passed !== false, project, validation, rendered: false, published: false };
     },
   },
+  'github.inspect_repository': { capability: 'software_engineering', run: inspectRepository },
+  'github.read_file': { capability: 'software_engineering', run: readFile },
+  'github.create_repair_branch': { capability: 'software_engineering', requiresApproval: true, run: (args, context) => createRepairBranch({ ...args, approved: context.approved === true }) },
+  'github.modify_file': { capability: 'software_engineering', requiresApproval: true, run: (args, context) => modifyFile({ ...args, approved: context.approved === true }) },
+  'github.run_tests': { capability: 'software_engineering', requiresApproval: true, run: (args, context) => runTests({ ...args, approved: context.approved === true }) },
+  'github.get_test_results': { capability: 'software_engineering', run: getTestResults },
+  'github.create_pull_request': { capability: 'software_engineering', requiresApproval: true, run: (args, context) => createPullRequest({ ...args, approved: context.approved === true }) },
   'quality.verify': {
     capability: 'qa',
     run: (args, context) => verifyObjectiveDependencies({
@@ -64,24 +72,57 @@ function createDefaultAgentRegistry() {
   const grouped = new Map();
   for (const [tool, definition] of Object.entries(defs)) {
     const capability = definition.capability;
-    if (!grouped.has(capability)) grouped.set(capability, {});
-    grouped.get(capability)[tool] = (args, context) => definition.run(args, context);
+    if (!grouped.has(capability)) grouped.set(capability, { handlers: {}, requiresApprovalFor: [] });
+    const group = grouped.get(capability);
+    group.handlers[tool] = (args, context) => definition.run(args, context);
+    if (definition.requiresApproval) group.requiresApprovalFor.push(tool);
   }
-  return createAgentRegistry([...grouped].map(([capability, handlers]) => ({
+  return createAgentRegistry([...grouped].map(([capability, group]) => ({
     id: `specialist_${capability}`,
     name: capability.replaceAll('_', ' '),
     description: `Bounded specialist for ${capability.replaceAll('_', ' ')} operations`,
     capabilities: [capability],
-    allowedTools: Object.keys(handlers),
-    handlers,
+    allowedTools: Object.keys(group.handlers),
+    handlers: group.handlers,
+    requiresApprovalFor: group.requiresApprovalFor,
     maxConcurrent: 1,
   })));
 }
 
 const defaultRegistry = createDefaultAgentRegistry();
 
+const DEPENDENCY_ARGUMENT_SOURCES = {
+  'github.modify_file': { branch: ['github.create_repair_branch'] },
+  'github.run_tests': { ref: ['github.create_repair_branch', 'github.modify_file'] },
+  'github.get_test_results': {
+    ref: ['github.run_tests'], after: ['github.run_tests'],
+    headSha: ['github.run_tests'], runId: ['github.run_tests'],
+  },
+  'github.create_pull_request': {
+    branch: ['github.create_repair_branch', 'github.modify_file', 'github.run_tests', 'github.get_test_results'],
+  },
+};
+
+const toolGuidance = {
+  'github.inspect_repository': { optionalArgs: ['owner', 'repo', 'ref'], description: 'Read-only repository metadata and workflow discovery.' },
+  'github.read_file': { requiredArgs: ['path'], optionalArgs: ['ref'], description: 'Read a repository file without changing it.' },
+  'github.create_repair_branch': { requiredArgs: ['branch'], example: { branch: 'repair/fix-description' }, constraints: ['Use a deterministic repair/<slug> branch name.', 'The branch is based on the repository default branch.', 'Never target the default branch.'] },
+  'github.modify_file': { requiredArgs: ['path', 'content', 'message'], dependencyArgs: ['branch'], constraints: ['branch may be derived from a direct github.create_repair_branch dependency.', 'branch must be repair/<slug>.', 'force writes are forbidden.', 'identical content is treated as a no-op.'] },
+  'github.run_tests': { dependencyArgs: ['ref'], constraints: ['ref must be supplied or derived from a direct github.create_repair_branch/github.modify_file dependency.', 'CI dispatch is approval-gated.', 'A matching in-progress run for the exact head SHA is reused.'] },
+  'github.get_test_results': { dependencyArgs: ['ref', 'after', 'headSha', 'runId'], optionalArgs: ['ref', 'after', 'headSha', 'runId', 'waitForCompletionMs', 'requireSuccess'], constraints: ['Derive ref, after, headSha and runId from a direct github.run_tests dependency when available.', 'Bind polling to the exact headSha and runId returned by github.run_tests.', 'waitForCompletionMs is capped at 180000.', 'Set requireSuccess=true before QA.'] },
+  'github.create_pull_request': { requiredArgs: ['title', 'body'], dependencyArgs: ['branch'], constraints: ['branch may be derived from a direct github.create_repair_branch/github.modify_file/github.run_tests/github.get_test_results dependency.', 'Creates or reuses a draft PR only.', 'Never merge.'] },
+};
+
+export function listDefaultSpecialists() {
+  return defaultRegistry.list().map((specialist) => ({
+    ...specialist,
+    toolGuidance: Object.fromEntries(specialist.allowedTools.map((tool) => [tool, toolGuidance[tool] || {}])),
+  }));
+}
+
 export function classifyObjective(objective = '') {
   const goal = lower(objective);
+  if (any(goal, ['software engineering', 'source code', 'codebase', 'repository', 'repo', 'pull request', 'bug fix', 'fix a bug', 'refactor', 'github', 'implement code'])) return 'SOFTWARE_ENGINEERING';
   if (any(goal, ['revenue', 'sales', 'sell', 'close', 'grow income', 'increase income'])) return 'REVENUE_GROWTH';
   if (any(goal, ['lead', 'prospect', 'qualif', 'client', 'customer', 'proposal', 'present'])) return 'CLIENT_REVENUE';
   if (any(goal, ['website', 'landing page', 'web site'])) return 'WEBSITE_DELIVERY';
@@ -125,6 +166,14 @@ export function verifyObjectiveDependencies({ expectedSteps = [], dependencies =
         if (!result.project || result.validation?.passed !== true) problems.push('creative project did not pass validation');
         if (result.rendered !== false || result.published !== false) problems.push('creative QA detected an unauthorized render or publish side effect');
       }
+      if (tool === 'github.get_test_results') {
+        const run = result.run || result.latest;
+        if (!run || run.status !== 'completed' || run.conclusion !== 'success') problems.push('GitHub Actions verification must complete successfully before QA can pass');
+      }
+      if (tool === 'github.create_pull_request') {
+        if (result.draft !== true) problems.push('GitHub pull request must remain draft');
+        if (result.merged === true) problems.push('GitHub pull request must not be merged');
+      }
     }
     evidence.push({ stepId: id, tool, passed: problems.length === 0, problems });
     if (problems.length) issues.push({ stepId: id, tool, problems });
@@ -161,7 +210,9 @@ export function planObjective({ objective, prospectId, businessName, maxSteps = 
   const steps = [];
   const clientArgs = prospectId ? { prospectId } : businessName ? { businessName } : {};
 
-  if (type === 'CLIENT_REVENUE') {
+  if (type === 'SOFTWARE_ENGINEERING') {
+    throw new Error('Software engineering objectives require a planning-capable AI provider or an explicit validated plan; repository changes will not be inferred from an unstructured request.');
+  } else if (type === 'CLIENT_REVENUE') {
     if (Object.keys(clientArgs).length) {
       steps.push(makeStep('client.intelligence', clientArgs, [], 'Establish client context and qualification.'));
       steps.push(makeStep('client.whatsapp_presentation', { ...clientArgs, maxSamples: 3 }, [steps[0].id], 'Prepare a matched presentation without sending it.'));
@@ -254,6 +305,17 @@ async function loadTaskCheckpoint(taskId) {
   try { return JSON.parse(row.metadata_json || '{}').objectiveExecution || null; } catch { return null; }
 }
 
+export function listObjectivePlanningTools() {
+  return Object.entries(defs)
+    .filter(([tool]) => tool !== 'quality.verify')
+    .map(([tool, definition]) => ({
+      tool,
+      capability: definition.capability,
+      requiresApproval: definition.requiresApproval === true,
+      argumentGuidance: toolGuidance[tool] || {},
+    }));
+}
+
 export function buildObjectivePlanFromProposal({ objective, proposedSteps, maxSteps = 8, registry = defaultRegistry, specialistFactory = null } = {}) {
   const goal = clean(objective);
   if (!goal) throw new Error('objective is required');
@@ -262,6 +324,10 @@ export function buildObjectivePlanFromProposal({ objective, proposedSteps, maxSt
   if (proposedSteps.length > limit - 1) throw new Error(`model planner exceeded the ${limit - 1}-step work budget`);
   const seen = new Set();
   const dynamicSpecialists = [];
+  const proposedById = new Map(proposedSteps.map((candidate, index) => [
+    clean(candidate?.id) || `model_step_${index + 1}`,
+    candidate,
+  ]));
   const steps = proposedSteps.map((candidate, index) => {
     const tool = clean(candidate?.tool);
     if (!tool || !defs[tool] || tool === 'quality.verify') throw new Error(`model planner selected an unsupported tool: ${tool || '(empty)'}`);
@@ -275,6 +341,18 @@ export function buildObjectivePlanFromProposal({ objective, proposedSteps, maxSt
     if (!Array.isArray(dependsOn) || dependsOn.some((value) => typeof value !== 'string')) {
       throw new Error(`model planner returned invalid dependencies for ${id}`);
     }
+    const dependencyTools = dependsOn.map((dependencyId) => clean(proposedById.get(dependencyId)?.tool)).filter(Boolean);
+    const hasArgument = (name) => Object.prototype.hasOwnProperty.call(args, name)
+      && args[name] !== null
+      && args[name] !== undefined
+      && !(typeof args[name] === 'string' && !args[name].trim());
+    const canDeriveArgument = (name) => (DEPENDENCY_ARGUMENT_SOURCES[tool]?.[name] || [])
+      .some((sourceTool) => dependencyTools.includes(sourceTool));
+    const missingArgs = [
+      ...(toolGuidance[tool]?.requiredArgs || []).filter((name) => !hasArgument(name)),
+      ...(toolGuidance[tool]?.dependencyArgs || []).filter((name) => !hasArgument(name) && !canDeriveArgument(name)),
+    ];
+    if (missingArgs.length) throw new Error(`model planner omitted required args for ${tool}: ${[...new Set(missingArgs)].join(', ')}`);
     const capability = defs[tool].capability;
     let agentId = registry.resolve({ capability, tool });
     if (!agentId && specialistFactory) {
@@ -286,7 +364,7 @@ export function buildObjectivePlanFromProposal({ objective, proposedSteps, maxSt
       agentId = specialist.id;
       dynamicSpecialists.push(agentId);
     }
-    if (!agentId) throw new Error('no registered specialist is authorized for ' + tool);
+    if (!agentId) throw new Error(`no registered specialist is authorized for ${tool}`);
     const reason = typeof candidate?.reason === 'string' ? [candidate.reason] : Array.isArray(candidate?.reason) ? candidate.reason.map(String) : [];
     return { id, tool, args, dependsOn: [...new Set(dependsOn)], capability, agentId, reason };
   });
@@ -383,9 +461,7 @@ async function runObjectiveInternal(input = {}, options = {}) {
   if (!plan) {
     const objective = input.objective || input.goal || input.body;
     const maxSteps = input.maxSteps || 8;
-    const availableSteps = Object.entries(defs)
-      .filter(([tool]) => tool !== 'quality.verify')
-      .map(([tool, definition]) => ({ tool, capability: definition.capability }));
+    const availableSteps = listObjectivePlanningTools();
     if (typeof options.planGenerator === 'function') {
       const proposal = await options.planGenerator({ objective, availableSteps, maxSteps, memory: recalledMemory });
       plan = buildObjectivePlanFromProposal({ objective, proposedSteps: proposal?.steps, maxSteps, registry, specialistFactory });
@@ -441,7 +517,9 @@ async function runObjectiveInternal(input = {}, options = {}) {
   const graph = await runTaskGraph({
     tasks: executionPlan.steps,
     concurrency: options.maxConcurrency ?? 3,
-    maxRetries: options.maxRetries ?? 0,
+    maxRetries: options.maxRetries ?? 1,
+    retryBaseDelayMs: options.retryBaseDelayMs ?? 250,
+    retryMaxDelayMs: options.retryMaxDelayMs ?? 5000,
     agentConcurrency,
     resumeFrom,
     approvedTaskIds: input.approvedStepIds || [],
@@ -462,6 +540,26 @@ async function runObjectiveInternal(input = {}, options = {}) {
       const agentId = stepRegistry.resolve({ capability: definition.capability, tool: step.tool });
       if (!agentId) throw new Error(`No authorized specialist registered for ${step.tool}`);
       const args = { ...(step.args || {}) };
+      const dependencyResults = Object.values(context.dependencies || {});
+      if (['github.modify_file', 'github.run_tests', 'github.create_pull_request'].includes(step.tool)) {
+        const branchSource = dependencyResults.find((value) => value?.branch)
+          || dependencyResults.find((value) => value?.ref)
+          || dependencyResults.find((value) => value?.run?.headBranch);
+        const derivedBranch = branchSource?.branch || branchSource?.ref || branchSource?.run?.headBranch;
+        if (derivedBranch && !args.branch) args.branch = derivedBranch;
+        if (step.tool === 'github.run_tests' && derivedBranch && !args.ref) args.ref = derivedBranch;
+      }
+      if (step.tool === 'github.get_test_results') {
+        const dispatch = dependencyResults.find((value) => (value?.dispatched || value?.reused) && value?.workflow === 'verify.yml');
+        if (dispatch) {
+          args.ref ||= dispatch.ref;
+          args.after ||= dispatch.dispatchedAt;
+          args.headSha ||= dispatch.headSha;
+          args.runId ||= dispatch.runId;
+          args.waitForCompletionMs ||= 180000;
+          args.requireSuccess = true;
+        }
+      }
       if (step.tool === 'client.whatsapp_presentation' && !args.prospectId) {
         const prior = Object.values(context.dependencies || {}).find((value) => value?.client?.id);
         if (prior?.client?.id) args.prospectId = prior.client.id;
@@ -530,6 +628,7 @@ async function runObjectiveInternal(input = {}, options = {}) {
   return {
     ok: graph.ok && !requiresHumanApproval,
     journeyId: `objective_${nanoid(12)}`,
+    taskId: input.taskId || null,
     objective: plan.objective,
     objectiveType: plan.objectiveType,
     plan: effectivePlan,
@@ -562,13 +661,6 @@ async function runObjectiveInternal(input = {}, options = {}) {
 
 export { defs as OBJECTIVE_STEP_DEFS, defaultRegistry as DEFAULT_AGENT_REGISTRY };
 
-
-
-/**
- * Run objective graphs with an ephemeral factory for any missing specialists.
- * Dynamic agents are composed only from the default registry's trusted handlers
- * and are retired after execution; approval requirements are inherited.
- */
 export async function runObjective(input = {}, options = {}) {
   const registry = options.registry || defaultRegistry;
   const ownsFactory = !options.specialistFactory;
@@ -583,3 +675,4 @@ export async function runObjective(input = {}, options = {}) {
     if (ownsFactory) specialistFactory.dispose();
   }
 }
+
