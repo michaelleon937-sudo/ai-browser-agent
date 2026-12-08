@@ -1,6 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
-import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,9 +17,7 @@ let server;
 let baseUrl;
 
 const auth = (req, res, next) => {
-  if (req.headers.authorization !== 'Bearer test-control-token') {
-    return res.status(401).json({ error: 'Unauthorized' });
-  }
+  if (req.headers.authorization !== 'Bearer test-control-token') return res.status(401).json({ error: 'Unauthorized' });
   req.controlAuth = { operatorId: 'a2a-client' };
   return next();
 };
@@ -46,15 +43,15 @@ afterAll(async () => {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
 
-describe('A2A JSON-RPC gateway', () => {
+describe('A2A 1.0 JSON-RPC gateway', () => {
   beforeEach(() => invokeControlToolMock.mockReset());
 
-  it('publishes an agent card with the configured A2A endpoint and supported capabilities', async () => {
+  it('publishes an A2A 1.0 Agent Card', async () => {
     const response = await fetch(`${baseUrl}/a2a/agent-card`);
     const card = await response.json();
     expect(response.status).toBe(200);
-    expect(card.protocolVersion).toBe('0.3.0');
-    expect(card.url).toBe(`${baseUrl}/a2a`);
+    expect(card.supportedInterfaces[0]).toMatchObject({ protocolBinding: 'JSONRPC', protocolVersion: '1.0' });
+    expect(card.supportedInterfaces[0].url).toBe(`${baseUrl}/a2a`);
     expect(card.capabilities.streaming).toBe(false);
     expect(card.securitySchemes.bearerAuth.scheme).toBe('bearer');
     expect(card.skills.map((skill) => skill.id)).toContain('browser-automation');
@@ -62,33 +59,33 @@ describe('A2A JSON-RPC gateway', () => {
 
   it('creates and starts a task through the policy-enforced Control invocation path', async () => {
     invokeControlToolMock
-      .mockResolvedValueOnce({ ok: true, status: 200, body: { result: { task: { id: 'task-1' } } } })
+      .mockResolvedValueOnce({ ok: true, status: 200, body: { result: { task: { id: 'task-1', goal: 'Research a company', metadata_json: '{"a2aContextId":"ctx-1"}' } } } })
       .mockResolvedValueOnce({ ok: true, status: 200, body: { result: { runId: 'run-1', taskId: 'task-1', status: 'running' } } });
 
     const response = await fetch(`${baseUrl}/a2a`, {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        authorization: 'Bearer test-control-token',
-        'idempotency-key': 'client-request-1',
-      },
+      headers: { 'content-type': 'application/json', authorization: 'Bearer test-control-token', 'idempotency-key': 'client-request-1' },
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: 'rpc-1',
-        method: 'message/send',
+        method: 'SendMessage',
         params: {
-          tenantId: 'tenant-attacker-must-not-win',
-          message: { role: 'user', parts: [{ kind: 'text', text: 'Research a company and prepare a preview brief.' }] },
+          tenant: 'tenant-attacker-must-not-win',
+          message: {
+            messageId: 'message-1',
+            role: 'ROLE_USER',
+            parts: [{ text: 'Research a company and prepare a preview brief.' }],
+          },
         },
       }),
     });
 
     const payload = await response.json();
     expect(response.status).toBe(200);
-    expect(payload.result).toMatchObject({
-      id: 'run-1',
-      contextId: 'task-1',
-      status: { state: 'working' },
+    expect(payload.result.task).toMatchObject({
+      id: 'task-1',
+      contextId: 'ctx-1',
+      status: { state: 'TASK_STATE_WORKING' },
     });
     expect(invokeControlToolMock).toHaveBeenCalledTimes(2);
     expect(invokeControlToolMock).toHaveBeenNthCalledWith(1, expect.objectContaining({
@@ -108,75 +105,116 @@ describe('A2A JSON-RPC gateway', () => {
     expect(invokeControlToolMock.mock.calls[1][0].idempotencyKey).toMatch(/^[a-f0-9]{64}$/);
   });
 
-  it('reuses a tenant-scoped context for a follow-up message', async () => {
-    invokeControlToolMock.mockResolvedValueOnce({
-      ok: true, status: 200, body: { result: { runId: 'run-2', taskId: 'task-existing', status: 'queued' } },
-    });
+  it('continues an existing task with tenant-bound context', async () => {
+    invokeControlToolMock
+      .mockResolvedValueOnce({ ok: true, status: 200, body: { result: { task: { id: 'task-existing', goal: 'Original goal', metadata_json: '{"a2aContextId":"ctx-existing"}' } } } })
+      .mockResolvedValueOnce({ ok: true, status: 200, body: { result: { task: { id: 'task-existing', goal: 'Original goal\n\nFollow-up instruction: Continue with the next step.', metadata_json: '{"a2aContextId":"ctx-existing"}' } } } })
+      .mockResolvedValueOnce({ ok: true, status: 200, body: { result: { runId: 'run-2', taskId: 'task-existing', status: 'queued' } } });
+
     const response = await fetch(`${baseUrl}/a2a`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer test-control-token' },
       body: JSON.stringify({
         jsonrpc: '2.0',
         id: 2,
-        method: 'message/send',
-        params: { message: { role: 'user', contextId: 'task-existing', parts: [{ kind: 'text', text: 'Continue with the next step.' }] } },
+        method: 'SendMessage',
+        params: {
+          message: {
+            messageId: 'message-2',
+            role: 'ROLE_USER',
+            taskId: 'task-existing',
+            contextId: 'ctx-existing',
+            parts: [{ text: 'Continue with the next step.' }],
+          },
+        },
       }),
     });
+
     const payload = await response.json();
-    expect(payload.result.contextId).toBe('task-existing');
-    expect(invokeControlToolMock).toHaveBeenCalledTimes(1);
-    expect(invokeControlToolMock).toHaveBeenCalledWith(expect.objectContaining({
-      toolName: 'agent.run_task',
+    expect(payload.result.task.id).toBe('task-existing');
+    expect(payload.result.task.contextId).toBe('ctx-existing');
+    expect(invokeControlToolMock).toHaveBeenNthCalledWith(1, expect.objectContaining({ toolName: 'agent.get_task', tenantId: 'tenant-a' }));
+    expect(invokeControlToolMock).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      toolName: 'agent.update_task',
       tenantId: 'tenant-a',
-      args: { taskId: 'task-existing' },
+      args: { taskId: 'task-existing', goal: 'Original goal\n\nFollow-up instruction: Continue with the next step.' },
     }));
   });
 
-  it('returns task state and bounded result artifacts from tasks/get', async () => {
+  it('returns task state and bounded result artifacts from GetTask', async () => {
     invokeControlToolMock.mockResolvedValueOnce({
       ok: true,
       status: 200,
-      body: { result: { run: { id: 'run-3', task_id: 'task-3', status: 'completed', result_json: '{"summary":"verified"}' } } },
+      body: {
+        result: {
+          task: { id: 'task-3', status: 'success', metadata_json: '{"a2aContextId":"ctx-3"}' },
+          latestRun: { id: 'run-3', task_id: 'task-3', status: 'completed', result_json: '{"summary":"verified"}' },
+        },
+      },
     });
     const response = await fetch(`${baseUrl}/a2a`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer test-control-token' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 'rpc-3', method: 'tasks/get', params: { id: 'run-3' } }),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 'rpc-3', method: 'GetTask', params: { id: 'task-3' } }),
     });
     const payload = await response.json();
-    expect(payload.result.status.state).toBe('completed');
-    expect(payload.result.contextId).toBe('task-3');
+    expect(payload.result.status.state).toBe('TASK_STATE_COMPLETED');
+    expect(payload.result.contextId).toBe('ctx-3');
     expect(payload.result.artifacts[0].parts[0].text).toContain('verified');
     expect(invokeControlToolMock).toHaveBeenCalledWith(expect.objectContaining({
-      toolName: 'agent.get_run',
+      toolName: 'agent.get_task',
       tenantId: 'tenant-a',
-      args: { runId: 'run-3' },
+      args: { taskId: 'task-3' },
     }));
   });
 
-  it('rejects unauthenticated calls and invalid methods without invoking tools', async () => {
+  it('lists tasks with bounded pagination and tenant-scoped status filters', async () => {
+    invokeControlToolMock.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      body: {
+        result: {
+          tasks: [
+            { task: { id: 'task-a', status: 'running', metadata_json: '{"a2aContextId":"ctx-a"}' }, latestRun: { id: 'run-a', status: 'running' } },
+            { task: { id: 'task-b', status: 'success', metadata_json: '{"a2aContextId":"ctx-b"}' }, latestRun: { id: 'run-b', status: 'success' } },
+          ],
+        },
+      },
+    });
+    const response = await fetch(`${baseUrl}/a2a`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer test-control-token' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'ListTasks', params: { pageSize: 1, status: 'TASK_STATE_WORKING' } }),
+    });
+    const payload = await response.json();
+    expect(payload.result.tasks).toHaveLength(1);
+    expect(payload.result.tasks[0].id).toBe('task-a');
+    expect(payload.result.totalSize).toBe(1);
+  });
+
+  it('rejects unauthenticated calls and unsupported methods without invoking tools', async () => {
     const unauthenticated = await fetch(`${baseUrl}/a2a`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'message/send', params: { message: { text: 'hello' } } }),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'SendMessage', params: { message: { messageId: 'm1', role: 'ROLE_USER', parts: [{ text: 'hello' }] } } }),
     });
     expect(unauthenticated.status).toBe(401);
 
     const unsupported = await fetch(`${baseUrl}/a2a`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer test-control-token' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tasks/cancel', params: { id: 'run-1' } }),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'CancelTask', params: { id: 'task-1' } }),
     });
     expect((await unsupported.json()).error.code).toBe(-32601);
     expect(invokeControlToolMock).not.toHaveBeenCalled();
   });
 
-  it('rejects oversized and empty messages without starting work', async () => {
+  it('rejects empty and oversized messages without starting work', async () => {
     for (const text of ['', 'x'.repeat(8_001)]) {
       const response = await fetch(`${baseUrl}/a2a`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: 'Bearer test-control-token' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 'invalid', method: 'message/send', params: { message: { text } } }),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 'invalid', method: 'SendMessage', params: { message: { messageId: 'invalid-message', role: 'ROLE_USER', parts: [{ text }] } } }),
       });
       expect((await response.json()).error.code).toBe(-32602);
     }
