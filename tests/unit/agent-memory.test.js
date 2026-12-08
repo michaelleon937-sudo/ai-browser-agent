@@ -44,7 +44,7 @@ describe('tenant-scoped episodic agent memory', () => {
     });
   });
 
-  it('does not expose another tenant's episodes', () => {
+  it("does not expose another tenant's episodes", () => {
     withTenant('memory-a', () => expect(database.agentMemory.listEpisodes()).toHaveLength(1));
     withTenant('memory-b', () => {
       database.migrate();
