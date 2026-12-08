@@ -193,6 +193,19 @@ describe('A2A 1.0 JSON-RPC gateway', () => {
     expect(payload.result.totalSize).toBe(1);
   });
 
+  it('supports CancelTask and requests cooperative cancellation through the Control tool', async () => {
+    invokeControlToolMock
+      .mockResolvedValueOnce({ ok: true, status: 200, body: { result: { ok: true, cancelRequested: true, taskId: 'task-cancel-1', runId: 'run-cancel-1' } } })
+      .mockResolvedValueOnce({ ok: true, status: 200, body: { result: { ok: true, task: { id: 'task-cancel-1', name: 'Cancelable task', goal: 'Stop safely', status: 'running', metadata_json: JSON.stringify({ a2aContextId: 'ctx-cancel-1' }) }, latestRun: { id: 'run-cancel-1', status: 'running', started_at: new Date().toISOString() } } } });
+    const response = await fetch(`${baseUrl}/a2a`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer test-control-token', 'idempotency-key': 'cancel-key-1' }, body: JSON.stringify({ jsonrpc: '2.0', id: 'cancel-1', method: 'CancelTask', params: { id: 'task-cancel-1' } }) });
+    const payload = await response.json();
+    expect(response.status).toBe(200);
+    expect(payload.result.task.id).toBe('task-cancel-1');
+    expect(payload.result.task.status.state).toBe('TASK_STATE_WORKING');
+    expect(payload.result.task.status.message.parts[0].text).toMatch(/Cancellation requested/);
+    expect(invokeControlToolMock).toHaveBeenNthCalledWith(1, expect.objectContaining({ toolName: 'agent.cancel_task', args: { taskId: 'task-cancel-1' }, tenantId: 'tenant-a' }));
+  });
+
   it('rejects unauthenticated calls and unsupported methods without invoking tools', async () => {
     const unauthenticated = await fetch(`${baseUrl}/a2a`, {
       method: 'POST',
@@ -204,7 +217,7 @@ describe('A2A 1.0 JSON-RPC gateway', () => {
     const unsupported = await fetch(`${baseUrl}/a2a`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: 'Bearer test-control-token' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'CancelTask', params: { id: 'task-1' } }),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'UnsupportedMethod', params: { id: 'task-1' } }),
     });
     expect((await unsupported.json()).error.code).toBe(-32601);
     expect(invokeControlToolMock).not.toHaveBeenCalled();
@@ -213,8 +226,10 @@ describe('A2A 1.0 JSON-RPC gateway', () => {
   it('registers A2A task update/list operations in the deny-by-default Control policy', () => {
     expect(isAllowedTool('agent.update_task')).toBe(true);
     expect(isAllowedTool('agent.list_tasks')).toBe(true);
+    expect(isAllowedTool('agent.cancel_task')).toBe(true);
     expect(isMutatingTool('agent.update_task')).toBe(true);
     expect(isMutatingTool('agent.list_tasks')).toBe(false);
+    expect(isMutatingTool('agent.cancel_task')).toBe(true);
   });
 
   it('rejects empty and oversized messages without starting work', async () => {

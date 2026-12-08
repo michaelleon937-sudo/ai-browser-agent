@@ -2,7 +2,7 @@
 // Adapters over existing tasks/runs/steps/errors/runAgent. Does not reimplement the loop.
 
 import { tasks, runs, steps, errors as dbErrors, notifications, getDb, repairSessions } from '../../database/index.js';
-import { runAgent } from '../../agent/index.js';
+import { runAgent, cancelRun } from '../../agent/index.js';
 import { isSchedulerRunning } from '../../scheduler/index.js';
 import { config } from '../../config/index.js';
 import { getOrCreateSession, incrementAttempt, canRetry, REPAIR_STATES } from '../repair.js';
@@ -72,6 +72,18 @@ export async function runTask(args = {}) {
     console.error('[control] runAgent failed:', err?.message || err);
   });
   return { ok: true, started: true, runId: run.id, taskId: task.id, status: run.status };
+}
+
+export async function cancelTask(args = {}) {
+  const taskId = args.taskId || args.id;
+  const task = tasks.get(taskId);
+  if (!task) { const err = new Error('task not found'); err.status = 404; throw err; }
+  const latestRun = runs.listForTask(task.id, { limit: 1 })[0] || null;
+  if (!latestRun) return { ok: true, cancelRequested: false, reason: 'no_run', taskId: task.id, status: task.status };
+  if (['success', 'failed', 'cancelled'].includes(String(latestRun.status).toLowerCase())) return { ok: true, cancelRequested: false, taskId: task.id, runId: latestRun.id, status: latestRun.status };
+  const result = cancelRun(latestRun.id);
+  if (!result.cancelled) { const err = new Error('run is not active in this process and cannot be cancelled here'); err.status = 409; err.code = 'RUN_NOT_ACTIVE'; throw err; }
+  return { ok: true, cancelRequested: true, taskId: task.id, runId: latestRun.id, status: 'cancellation_requested' };
 }
 
 export async function getRun(args = {}) {
@@ -169,6 +181,7 @@ export const agentTools = {
   'agent.update_task': updateTask,
   'agent.list_tasks': listTasks,
   'agent.run_task': runTask,
+  'agent.cancel_task': cancelTask,
   'agent.get_task': getTask,
   'agent.get_run': getRun,
   'agent.get_logs': getLogs,

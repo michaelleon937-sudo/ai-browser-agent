@@ -179,6 +179,7 @@ export function registerA2ARoutes(router, { controlAuthMiddleware, tenantContext
       'message/send': 'SendMessage',
       'tasks/get': 'GetTask',
       'tasks/list': 'ListTasks',
+      'tasks/cancel': 'CancelTask',
     };
     const method = methodAliases[body.method] || body.method;
     const identity = req.nexoraTenant || {
@@ -270,6 +271,18 @@ export function registerA2ARoutes(router, { controlAuthMiddleware, tenantContext
         const result = await invoke('agent.get_task', { taskId }, null, 'get');
         if (!result?.task) return rpcError(res, id, -32004, 'Task not found');
         return res.status(200).json({ jsonrpc: '2.0', id, result: taskFromRecord(result.task, result.latestRun) });
+      }
+
+      if (method === 'CancelTask') {
+        const taskId = params.id || params.taskId;
+        if (typeof taskId !== 'string' || !taskId.trim() || taskId.length > MAX_CONTEXT_ID_LENGTH) return rpcError(res, id, -32602, 'CancelTask requires a valid task id in params.id');
+        const cancelKey = String(req.get('Idempotency-Key') || id);
+        const cancellation = await invoke('agent.cancel_task', { taskId }, cancelKey, 'cancel');
+        const snapshot = await invoke('agent.get_task', { taskId }, null, 'get-after-cancel');
+        if (!snapshot || !snapshot.task) return rpcError(res, id, -32004, 'Task not found');
+        const task = taskFromRecord(snapshot.task, snapshot.latestRun);
+        if (cancellation && cancellation.cancelRequested) task.status.message = { messageId: randomUUID(), contextId: task.contextId, taskId: task.id, role: 'ROLE_AGENT', parts: [{ text: 'Cancellation requested. The active operation will stop at its next cooperative checkpoint.' }] };
+        return res.status(200).json({ jsonrpc: '2.0', id, result: { task } });
       }
 
       if (method === 'ListTasks') {
