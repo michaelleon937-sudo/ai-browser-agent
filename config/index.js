@@ -96,6 +96,15 @@ export const config = {
     launchTimeoutMs: num(process.env.BROWSER_LAUNCH_TIMEOUT_MS, 30_000),
     navigationTimeoutMs: num(process.env.BROWSER_NAVIGATION_TIMEOUT_MS, 30_000),
     actionTimeoutMs: num(process.env.BROWSER_ACTION_TIMEOUT_MS, 15_000),
+    // When true, each tenant gets its own browser profile directory and
+    // context, so cookies, localStorage and sessions never cross tenants.
+    // Set BROWSER_TENANT_ISOLATION=0 only for single-tenant installs.
+    tenantIsolation: bool(process.env.BROWSER_TENANT_ISOLATION, true),
+    // Upper bound on simultaneously open tenant contexts. Extra tenants queue
+    // rather than each launching an unbounded Chromium process.
+    maxTenantContexts: num(process.env.BROWSER_MAX_TENANT_CONTEXTS, 4),
+    // Idle tenant contexts are closed after this long to release memory.
+    contextIdleTimeoutMs: num(process.env.BROWSER_CONTEXT_IDLE_TIMEOUT_MS, 5 * 60_000),
   },
 
   database: {
@@ -148,6 +157,9 @@ export function validate() {
   }
   if (config.ai.provider === 'openai-compatible') {
     if (!config.ai.openai.apiKey) problems.push('OPENAI_API_KEY is required when AI_PROVIDER=openai-compatible');
+  }
+  if (String(config.env || 'production').toLowerCase() === 'production' && config.ai.provider === 'stub') {
+    problems.push('AI_PROVIDER=stub is not allowed in production; configure cloudflare or openai-compatible');
   }
   if (!['stub', 'cloudflare', 'openai-compatible'].includes(config.ai.provider)) {
     problems.push(`Unknown AI_PROVIDER "${config.ai.provider}"`);

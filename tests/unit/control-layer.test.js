@@ -1,5 +1,5 @@
 // tests/unit/control-layer.test.js
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,10 +9,14 @@ import { sanitizeForAudit } from '../../control/audit.js';
 import { canRetry, incrementAttempt, getOrCreateSession } from '../../control/repair.js';
 
 let migrate, closeDb, tasks, runs, operatorAuditLog, controlIdempotency;
+let hashRequest, invokeControlTool;
 let createControlRouter;
 let tmpDbPath;
 let app;
 let token;
+let signTenantToken;
+let withTenant;
+const TENANT_SECRET = 'control-layer-tenant-secret-for-unit-tests-32-bytes';
 
 async function request(method, url, { headers = {}, body } = {}) {
   const server = await new Promise((resolve) => {
@@ -44,16 +48,25 @@ beforeAll(async () => {
   process.env.CONTROL_TOKEN = token;
   process.env.MAX_REPAIR_ATTEMPTS = '3';
   ({ migrate, closeDb, tasks, runs, operatorAuditLog, controlIdempotency } = await import('../../database/index.js'));
+  ({ hashRequest } = await import('../../control/idempotency.js'));
+  ({ invokeControlTool } = await import('../../control/invoke.js'));
   migrate();
   ({ createControlRouter } = await import('../../control/index.js'));
+  ({ signTenantToken } = await import('../../control/tenant-auth.js'));
+  ({ withTenant } = await import('../../browser/tenant-context.js'));
   app = express();
   app.use(express.json());
   app.use('/api/control/v1', createControlRouter());
 });
 
+afterEach(() => {
+  delete process.env.NEXORA_AGENT_SHARED_SECRET;
+});
+
 afterAll(() => {
   try { closeDb(); } catch {}
   try { fs.unlinkSync(tmpDbPath); } catch {}
+  delete process.env.NEXORA_AGENT_SHARED_SECRET;
 });
 
 describe('policy', () => {
@@ -66,6 +79,13 @@ describe('policy', () => {
   it('blocks master writes and production deploy', () => {
     expect(evaluatePolicy({ toolName: 'github.modify_file', args: { branch: 'master', approved: true } }).allow).toBe(false);
     expect(evaluatePolicy({ toolName: 'render.deploy', args: { target: 'production', approved: true } }).allow).toBe(false);
+  });
+
+  it('requires explicit approval for invoice approval and payment request creation', () => {
+    expect(evaluatePolicy({ toolName: 'crm.approve_invoice', args: {} })).toMatchObject({ allow: false, status: 403 });
+    expect(evaluatePolicy({ toolName: 'crm.approve_invoice', args: { approved: true } }).allow).toBe(true);
+    expect(evaluatePolicy({ toolName: 'payment.create', args: {} })).toMatchObject({ allow: false, status: 403 });
+    expect(evaluatePolicy({ toolName: 'payment.create', args: { approved: true } }).allow).toBe(true);
   });
   it('requires approval for github.modify_file on repair/*', () => {
     const denied = evaluatePolicy({ toolName: 'github.modify_file', args: { branch: 'repair/abc' } });
@@ -127,7 +147,164 @@ describe('forbidden and idempotency', () => {
     });
     expect(second.json.replayed).toBe(true);
     expect(second.json.result.task.id).toBe(first.json.result.task.id);
-    expect(controlIdempotency.getByKey(key)).toBeTruthy();
+    expect(controlIdempotency.getByKey(key, 'legacy')).toBeTruthy();
+  });
+
+  it('canonicalizes object key order in idempotency hashes', () => {
+    expect(hashRequest('agent.create_task', { name: 'A', goal: 'B' }))
+      .toBe(hashRequest('agent.create_task', { goal: 'B', name: 'A' }));
+  });
+
+  it('rejects reuse of an idempotency key for a different payload', async () => {
+    const key = `conflict-${Date.now()}`;
+    const body = { name: 'different payload', goal: 'noop' };
+    controlIdempotency.create({
+      idempotencyKey: key, operatorId: 'control-operator', toolName: 'agent.create_task',
+      requestHash: 'different-request-hash', status: 'completed',
+      result: { ok: true, task: { id: 'old-task' } }, tenantId: 'legacy',
+    });
+    const before = tasks.list({ limit: 500 }).length;
+    const res = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': key }, body,
+    });
+    expect(res.status).toBe(409);
+    expect(res.json.code).toBe('IDEMPOTENCY_KEY_CONFLICT');
+    expect(tasks.list({ limit: 500 })).toHaveLength(before);
+  });
+
+  it('does not report a failed prior mutation as successful on replay', async () => {
+    const key = `failed-replay-${Date.now()}`;
+    const body = { name: 'failed replay', goal: 'noop' };
+    controlIdempotency.create({
+      idempotencyKey: key, operatorId: 'control-operator', toolName: 'agent.create_task',
+      requestHash: hashRequest('agent.create_task', body), status: 'failed',
+      result: { error: 'provider timed out' }, tenantId: 'legacy',
+    });
+    const before = tasks.list({ limit: 500 }).length;
+    const res = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': key }, body,
+    });
+    expect(res.status).toBe(409);
+    expect(res.json.ok).toBe(false);
+    expect(res.json.code).toBe('IDEMPOTENCY_PREVIOUSLY_FAILED');
+    expect(res.json.error).toContain('provider timed out');
+    expect(tasks.list({ limit: 500 })).toHaveLength(before);
+  });
+
+  it('does not report an in-progress mutation as successful on replay', async () => {
+    const key = `in-progress-${Date.now()}`;
+    const body = { name: 'in progress', goal: 'noop' };
+    controlIdempotency.create({
+      idempotencyKey: key, operatorId: 'control-operator', toolName: 'agent.create_task',
+      requestHash: hashRequest('agent.create_task', body), status: 'started',
+      result: null, tenantId: 'legacy',
+    });
+    const res = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: { Authorization: `Bearer ${token}`, 'Idempotency-Key': key }, body,
+    });
+    expect(res.status).toBe(409);
+    expect(res.json.ok).toBe(false);
+    expect(res.json.code).toBe('IDEMPOTENCY_IN_PROGRESS');
+  });
+
+  it('does not mark another request failed when a duplicate-key insert races', async () => {
+    const key = `race-${Date.now()}`;
+    const body = { name: 'concurrent request', goal: 'noop' };
+    const existing = controlIdempotency.create({
+      idempotencyKey: key, operatorId: 'control-operator', toolName: 'agent.create_task',
+      requestHash: hashRequest('agent.create_task', body), status: 'started',
+      result: null, tenantId: 'legacy',
+    });
+    const getSpy = vi.spyOn(controlIdempotency, 'getByKey')
+      .mockReturnValueOnce(null)
+      .mockReturnValue(existing);
+    const createSpy = vi.spyOn(controlIdempotency, 'create')
+      .mockImplementation(() => { throw new Error('UNIQUE constraint failed: control_idempotency.idempotency_key'); });
+    const updateSpy = vi.spyOn(controlIdempotency, 'update');
+    try {
+      const result = await invokeControlTool({
+        toolName: 'agent.create_task', args: body, operatorId: 'control-operator',
+        idempotencyKey: key, tenantId: 'legacy',
+      });
+      expect(result.ok).toBe(false);
+      expect(updateSpy).not.toHaveBeenCalled();
+    } finally {
+      getSpy.mockRestore();
+      createSpy.mockRestore();
+      updateSpy.mockRestore();
+    }
+  });
+
+  it('the same key from two tenants does not replay across tenants', async () => {
+    process.env.NEXORA_AGENT_SHARED_SECRET = TENANT_SECRET;
+    const key = `shared-${Date.now()}`;
+    const body = { name: 'Scoped Task', goal: 'noop' };
+
+    const a = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': key,
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-a' }, TENANT_SECRET),
+      },
+      body,
+    });
+    expect(a.status).toBe(200);
+    expect(a.json.replayed).toBeUndefined();
+
+    // tenant-b reuses the key. It must run its own call, not receive tenant-a's
+    // stored result.
+    const b = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': key,
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-b' }, TENANT_SECRET),
+      },
+      body,
+    });
+    expect(b.status).toBe(200);
+    expect(b.json.replayed).toBeUndefined();
+    expect(b.json.result.task.id).not.toBe(a.json.result.task.id);
+
+    // Each tenant still replays its own row.
+    const aReplay = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': key,
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-a' }, TENANT_SECRET),
+      },
+      body,
+    });
+    expect(aReplay.json.replayed).toBe(true);
+    expect(aReplay.json.result.task.id).toBe(a.json.result.task.id);
+  });
+
+  it('rejects unsigned tenant headers when multi-tenant authentication is enabled', async () => {
+    process.env.NEXORA_AGENT_SHARED_SECRET = TENANT_SECRET;
+    const res = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': `unsigned-${Date.now()}`,
+        'X-Tenant-Id': 'tenant-attacker',
+      },
+      body: { name: 'Unsigned tenant', goal: 'must reject' },
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it('records the tenant on the audit trail', async () => {
+    process.env.NEXORA_AGENT_SHARED_SECRET = TENANT_SECRET;
+    const res = await request('POST', '/api/control/v1/tools/agent.create_task', {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Idempotency-Key': `audit-${Date.now()}`,
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-audit' }, TENANT_SECRET),
+      },
+      body: { name: 'Audited', goal: 'noop' },
+    });
+    expect(res.status).toBe(200);
+
+    const row = withTenant('tenant-audit', () => operatorAuditLog.listRecent({ limit: 1 })[0]);
+    expect(JSON.parse(row.details).tenantId).toBe('tenant-audit');
   });
 });
 

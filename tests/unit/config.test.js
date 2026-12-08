@@ -42,6 +42,23 @@ expect(validate()).toEqual([]);
 
 });
 
+
+it('validate() rejects the stub provider in production', async () => {
+  process.env.NODE_ENV = 'production';
+  process.env.AI_PROVIDER = 'stub';
+  vi.resetModules();
+  const { validate } = await import('../../config/index.js');
+  expect(validate().some((p) => p.includes('AI_PROVIDER=stub is not allowed in production'))).toBe(true);
+});
+
+it('validate() permits the stub provider in test environments', async () => {
+  process.env.NODE_ENV = 'test';
+  process.env.AI_PROVIDER = 'stub';
+  vi.resetModules();
+  const { validate } = await import('../../config/index.js');
+  expect(validate()).toEqual([]);
+});
+
 it('redact() masks secret-shaped keys recursively', async () => {
 const { redact } = await import('../../config/index.js');
 

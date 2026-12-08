@@ -49,15 +49,17 @@ export async function enqueueApproval({ runId, tool, args, reasoning, goal }) {
 }
 
 
-export async function awaitApproval(id, { timeoutMs = 24 * 60 * 60 * 1000, pollMs = 2_000 } = {}) {
+export async function awaitApproval(id, { timeoutMs = 24 * 60 * 60 * 1000, pollMs = 2_000, signal } = {}) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
+    if (signal?.aborted) { recordDecision(id, 'deny', 'run-cancelled'); return 'cancelled'; }
     const row = getDb().prepare('SELECT status FROM pending_approvals WHERE id = ?').get(id);
     if (!row) return 'deny'; // disappeared — treat as denied
     if (row.status === 'approved') return 'approve';
     if (row.status === 'denied') return 'deny';
     await new Promise((r) => setTimeout(r, pollMs));
   }
+  if (signal?.aborted) { recordDecision(id, 'deny', 'run-cancelled'); return 'cancelled'; }
   // Default policy on timeout: deny (safer).
   recordDecision(id, 'deny', 'timeout-default');
   return 'deny';

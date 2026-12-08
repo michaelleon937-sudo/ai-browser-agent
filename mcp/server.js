@@ -8,6 +8,8 @@ import { hostHeaderValidation } from '@modelcontextprotocol/express';
 import { MCP_TOOL_DEFINITIONS } from './tools.js';
 import { mcpBearerAuth, isMcpTokenConfigured } from './auth.js';
 import { invokeControlTool } from '../control/invoke.js';
+import { LEGACY_TENANT } from '../database/index.js';
+import { resolveTenantIdentity } from '../control/tenant-auth.js';
 import { config } from '../config/index.js';
 
 function buildAllowedHosts() {
@@ -67,10 +69,22 @@ function createMcpServerInstance() {
         const toolArgs = { ...(args || {}) };
         delete toolArgs.idempotencyKey;
 
+        let identity;
+        try {
+          identity = resolveTenantIdentity(headers, 'mcp-operator');
+        } catch (error) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify({ ok: false, status: error.status || 401, error: error.message || 'Tenant authentication failed' }) }],
+          };
+        }
+        const tenantId = identity.tenantId || LEGACY_TENANT;
+
         const outcome = await invokeControlTool({
           toolName: def.controlName,
           args: toolArgs,
-          operatorId: 'mcp-operator',
+          operatorId: `mcp:${tenantId === LEGACY_TENANT ? LEGACY_TENANT : (identity.operatorId || tenantId)}`,
+          tenantId,
           idempotencyKey: idempotencyKey ? String(idempotencyKey) : null,
           source: 'mcp',
         });

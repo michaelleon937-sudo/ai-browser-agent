@@ -1,8 +1,17 @@
+-- Global tenant registry lives in the legacy database partition and
+-- contains identifiers only; all business and runtime data stays in tenant DBs.
+CREATE TABLE IF NOT EXISTS tenant_registry (
+  tenant_id   TEXT PRIMARY KEY,
+  created_at  TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+
 -- database/schema.sql
 -- Applied idempotently on every boot via migrate() in database/index.js.
 
 CREATE TABLE IF NOT EXISTS tasks (
   id                TEXT PRIMARY KEY,
+  tenant_id         TEXT NOT NULL DEFAULT 'legacy',
   name              TEXT NOT NULL,
   goal              TEXT NOT NULL,
   cron_expression   TEXT,
@@ -18,6 +27,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_tasks_next_run ON tasks (next_run_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_tenant_next_run ON tasks (tenant_id, next_run_at);
 
 CREATE TABLE IF NOT EXISTS runs (
   id             TEXT PRIMARY KEY,
@@ -285,17 +295,20 @@ CREATE INDEX IF NOT EXISTS idx_operator_audit_tool ON operator_audit_log (tool_n
 
 CREATE TABLE IF NOT EXISTS control_idempotency (
   id                TEXT PRIMARY KEY,
-  idempotency_key   TEXT NOT NULL UNIQUE,
+  tenant_id         TEXT NOT NULL DEFAULT 'legacy',
+  idempotency_key   TEXT NOT NULL,
   operator_id       TEXT NOT NULL,
   tool_name         TEXT NOT NULL,
   request_hash      TEXT NOT NULL,
   status            TEXT NOT NULL,
   result            TEXT,
   created_at        TEXT NOT NULL,
-  updated_at        TEXT NOT NULL
+  updated_at        TEXT NOT NULL,
+  UNIQUE (tenant_id, idempotency_key)
 );
 
 CREATE INDEX IF NOT EXISTS idx_control_idempotency_tool ON control_idempotency (tool_name);
+CREATE INDEX IF NOT EXISTS idx_control_idempotency_tenant ON control_idempotency (tenant_id, idempotency_key);
 
 CREATE TABLE IF NOT EXISTS repair_sessions (
   id                TEXT PRIMARY KEY,
@@ -793,3 +806,24 @@ CREATE INDEX IF NOT EXISTS idx_autonomous_loops_status ON autonomous_loops(statu
 CREATE TABLE IF NOT EXISTS autonomous_loop_checkpoints (id TEXT PRIMARY KEY, loop_id TEXT NOT NULL, checkpoint_no INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'RUNNING', snapshot_json TEXT, outcome_json TEXT, strategy_before_json TEXT, strategy_after_json TEXT, exceptions_json TEXT, actions_json TEXT, started_at TEXT NOT NULL, finished_at TEXT, FOREIGN KEY (loop_id) REFERENCES autonomous_loops(id) ON DELETE CASCADE);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_loop_checkpoint_no ON autonomous_loop_checkpoints(loop_id, checkpoint_no);
 CREATE INDEX IF NOT EXISTS idx_loop_checkpoints_status ON autonomous_loop_checkpoints(status);
+
+-- Tenant-scoped episodic memory for autonomous objective planning and verification.
+CREATE TABLE IF NOT EXISTS agent_episodes (
+  id                  TEXT PRIMARY KEY,
+  tenant_id           TEXT NOT NULL DEFAULT 'legacy',
+  task_id             TEXT,
+  objective           TEXT NOT NULL,
+  objective_type      TEXT,
+  status              TEXT NOT NULL,
+  planner             TEXT,
+  tool_sequence_json  TEXT NOT NULL DEFAULT '[]',
+  result_summary      TEXT,
+  quality_status      TEXT,
+  quality_json        TEXT NOT NULL DEFAULT '{}',
+  created_at          TEXT NOT NULL,
+  updated_at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_episodes_tenant_type_updated
+  ON agent_episodes (tenant_id, objective_type, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_episodes_tenant_task
+  ON agent_episodes (tenant_id, task_id);
