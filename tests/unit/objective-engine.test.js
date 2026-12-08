@@ -1,5 +1,5 @@
 import { describe,it,expect } from 'vitest';
-import { classifyObjective,planObjective,validateObjectivePlan } from '../../orchestration/objective-engine.js';
+import { classifyObjective,planObjective,validateObjectivePlan,buildObjectivePlanFromProposal } from '../../orchestration/objective-engine.js';
 describe('objective-driven orchestration',()=>{
  it('classifies objectives',()=>{expect(classifyObjective('qualify this prospect and present the best offer')).toBe('CLIENT_REVENUE');expect(classifyObjective('increase revenue and close more sales')).toBe('REVENUE_GROWTH');});
  it('composes existing intelligence in dependency order',()=>{const p=planObjective({objective:'qualify this prospect and present the best offer',prospectId:'p1'});expect(p.steps.map(s=>s.tool)).toEqual(['client.intelligence','client.whatsapp_presentation','revenue.intelligence','quality.verify']);expect(p.steps[1].dependsOn).toContain(p.steps[0].id);expect(p.steps[3].dependsOn).toEqual(p.steps.slice(0,3).map(s=>s.id));expect(validateObjectivePlan(p).ok).toBe(true);});
@@ -98,5 +98,52 @@ describe('independent objective QA', () => {
     });
     expect(result.passed).toBe(true);
     expect(result.verifiedStepCount).toBe(2);
+  });
+});
+
+
+describe('model-driven objective planning', () => {
+  it('accepts only registered specialist tools and adds a terminal QA gate', () => {
+    const plan = buildObjectivePlanFromProposal({
+      objective: 'Analyze revenue and identify follow-ups',
+      proposedSteps: [
+        { id: 'revenue', tool: 'revenue.intelligence', args: { days: 14 }, dependsOn: [], reason: 'Measure recent revenue.' },
+        { id: 'radar', tool: 'growth.opportunity_radar', args: { limit: 10 }, dependsOn: ['revenue'], reason: 'Find opportunities from the measured funnel.' },
+      ],
+    });
+    expect(plan.planner).toBe('MODEL_DECOMPOSED_ORCHESTRATOR');
+    expect(plan.steps.map((step) => step.tool)).toEqual(['revenue.intelligence', 'growth.opportunity_radar', 'quality.verify']);
+    expect(plan.steps[2].dependsOn).toEqual(['revenue', 'radar']);
+    expect(validateObjectivePlan(plan).ok).toBe(true);
+  });
+
+  it('rejects tools outside the specialist allowlist and cyclic dependencies', () => {
+    expect(() => buildObjectivePlanFromProposal({ objective: 'x', proposedSteps: [{ id: 'a', tool: 'browser_shell', args: {}, dependsOn: [] }] })).toThrow(/unsupported tool/);
+    expect(() => buildObjectivePlanFromProposal({ objective: 'x', proposedSteps: [
+      { id: 'a', tool: 'revenue.intelligence', args: {}, dependsOn: ['b'] },
+      { id: 'b', tool: 'growth.opportunity_radar', args: {}, dependsOn: ['a'] },
+    ] })).toThrow(/dependency graph/);
+  });
+
+  it('uses an injected planner and validates its result before execution', async () => {
+    const { runObjective } = await import('../../orchestration/objective-engine.js');
+    const { createAgentRegistry } = await import('../../orchestration/agent-registry.js');
+    const registry = createAgentRegistry([
+      { id: 'revenue_specialist', capabilities: ['revenue_intelligence'], allowedTools: ['revenue.intelligence'], handlers: { 'revenue.intelligence': async () => ({ ok: true, report: { total: 12 } }) } },
+      { id: 'qa_specialist', capabilities: ['qa'], allowedTools: ['quality.verify'], handlers: { 'quality.verify': async (args, context) => {
+        const { verifyObjectiveDependencies } = await import('../../orchestration/objective-engine.js');
+        return verifyObjectiveDependencies({ expectedSteps: args.expectedSteps, dependencies: context.dependencies });
+      } } },
+    ]);
+    const result = await runObjective({ objective: 'Review recent revenue' }, {
+      registry,
+      planGenerator: async ({ availableSteps }) => {
+        expect(availableSteps.some((step) => step.tool === 'revenue.intelligence')).toBe(true);
+        return { steps: [{ id: 'revenue', tool: 'revenue.intelligence', args: { days: 7 }, dependsOn: [], reason: 'Synthetic planning test.' }] };
+      },
+    });
+    expect(result.plan.planner).toBe('MODEL_DECOMPOSED_ORCHESTRATOR');
+    expect(result.status).toBe('COMPLETED');
+    expect(result.qualityGate.status).toBe('PASSED');
   });
 });

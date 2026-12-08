@@ -253,6 +253,56 @@ async function loadTaskCheckpoint(taskId) {
   try { return JSON.parse(row.metadata_json || '{}').objectiveExecution || null; } catch { return null; }
 }
 
+export function buildObjectivePlanFromProposal({ objective, proposedSteps, maxSteps = 8 } = {}) {
+  const goal = clean(objective);
+  if (!goal) throw new Error('objective is required');
+  if (!Array.isArray(proposedSteps) || proposedSteps.length === 0) throw new Error('model planner returned an empty step list');
+  const limit = Math.max(2, Math.min(Number(maxSteps) || 8, 12));
+  if (proposedSteps.length > limit - 1) throw new Error(`model planner exceeded the ${limit - 1}-step work budget`);
+  const seen = new Set();
+  const steps = proposedSteps.map((candidate, index) => {
+    const tool = clean(candidate?.tool);
+    if (!tool || !defs[tool] || tool === 'quality.verify') throw new Error(`model planner selected an unsupported tool: ${tool || '(empty)'}`);
+    const id = clean(candidate?.id) || `model_step_${index + 1}`;
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new Error(`model planner returned an invalid step id: ${id}`);
+    if (seen.has(id)) throw new Error(`model planner returned duplicate step id: ${id}`);
+    seen.add(id);
+    const args = candidate?.args ?? {};
+    if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error(`model planner returned invalid args for ${id}`);
+    const dependsOn = candidate?.dependsOn ?? [];
+    if (!Array.isArray(dependsOn) || dependsOn.some((value) => typeof value !== 'string')) {
+      throw new Error(`model planner returned invalid dependencies for ${id}`);
+    }
+    const capability = defs[tool].capability;
+    const agentId = defaultRegistry.resolve({ capability, tool });
+    if (!agentId) throw new Error(`no registered specialist is authorized for ${tool}`);
+    const reason = typeof candidate?.reason === 'string' ? [candidate.reason] : Array.isArray(candidate?.reason) ? candidate.reason.map(String) : [];
+    return { id, tool, args, dependsOn: [...new Set(dependsOn)], capability, agentId, reason };
+  });
+  const plan = withQualityGate({
+    ok: true,
+    planner: 'MODEL_DECOMPOSED_ORCHESTRATOR',
+    version: 3,
+    planId: `plan_${nanoid(10)}`,
+    objective: goal,
+    objectiveType: classifyObjective(goal),
+    steps,
+    capabilityComposition: [...new Set(steps.map((step) => step.capability))],
+    agentAssignments: steps.map(({ id, tool, capability, agentId }) => ({ id, tool, capability, agentId })),
+    executionPolicy: {
+      bounded: true, denyByDefault: true, externalSendForbidden: true,
+      deploymentForbidden: true, paymentForbidden: true, approvalBoundariesPreserved: true,
+    },
+    selection: {
+      existingCapabilities: selectCapabilities({ goal, requestedService: goal }),
+      reason: 'Model-decomposed task graph constrained to registered local specialists and validated dependencies.',
+    },
+  });
+  const validation = validateObjectivePlan(plan);
+  if (!validation.ok) throw new Error(`model planner returned an invalid dependency graph: ${validation.reason}`);
+  return plan;
+}
+
 export async function runObjective(input = {}, options = {}) {
   let resumeFrom = input.resumeFrom || null;
   let plan = input.plan || resumeFrom?.plan || null;
@@ -262,12 +312,24 @@ export async function runObjective(input = {}, options = {}) {
     if (!plan) throw new Error(`No resumable objective plan found for task ${input.taskId}`);
   }
   if (!plan) {
-    plan = planObjective({
-      objective: input.objective || input.goal || input.body,
-      prospectId: input.prospectId,
-      businessName: input.businessName,
-      maxSteps: input.maxSteps,
-    });
+    const objective = input.objective || input.goal || input.body;
+    const maxSteps = input.maxSteps || 8;
+    const availableSteps = Object.entries(defs)
+      .filter(([tool]) => tool !== 'quality.verify')
+      .map(([tool, definition]) => ({ tool, capability: definition.capability }));
+    if (typeof options.planGenerator === 'function') {
+      const proposal = await options.planGenerator({ objective, availableSteps, maxSteps });
+      plan = buildObjectivePlanFromProposal({ objective, proposedSteps: proposal?.steps, maxSteps });
+    } else {
+      const { getProvider } = await import('../agent/ai/index.js');
+      const provider = getProvider();
+      if (typeof provider.planObjective === 'function') {
+        const proposal = await provider.planObjective({ objective, availableSteps, maxSteps });
+        plan = buildObjectivePlanFromProposal({ objective, proposedSteps: proposal?.steps, maxSteps });
+      } else {
+        plan = planObjective({ objective, prospectId: input.prospectId, businessName: input.businessName, maxSteps });
+      }
+    }
   }
   plan = withQualityGate(plan);
   const validation = validateObjectivePlan(plan);
