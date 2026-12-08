@@ -306,6 +306,15 @@ export function buildObjectivePlanFromProposal({ objective, proposedSteps, maxSt
 export async function runObjective(input = {}, options = {}) {
   let resumeFrom = input.resumeFrom || null;
   let plan = input.plan || resumeFrom?.plan || null;
+  let memoryStore = options.memoryStore || null;
+  if (!memoryStore && !options.disableMemory && process.env.NODE_ENV !== 'test') {
+    const database = await import('../database/index.js');
+    memoryStore = database.agentMemory;
+  }
+  const memoryObjective = input.objective || input.goal || input.body || plan?.objective || '';
+  const recalledMemory = typeof memoryStore?.recallEpisodes === 'function'
+    ? memoryStore.recallEpisodes({ objective: memoryObjective, objectiveType: classifyObjective(memoryObjective), limit: 5 })
+    : [];
   if (!plan && input.resume === true && input.taskId) {
     resumeFrom = await loadTaskCheckpoint(input.taskId);
     plan = resumeFrom?.plan || null;
@@ -318,13 +327,13 @@ export async function runObjective(input = {}, options = {}) {
       .filter(([tool]) => tool !== 'quality.verify')
       .map(([tool, definition]) => ({ tool, capability: definition.capability }));
     if (typeof options.planGenerator === 'function') {
-      const proposal = await options.planGenerator({ objective, availableSteps, maxSteps });
+      const proposal = await options.planGenerator({ objective, availableSteps, maxSteps, memory: recalledMemory });
       plan = buildObjectivePlanFromProposal({ objective, proposedSteps: proposal?.steps, maxSteps });
     } else {
       const { getProvider } = await import('../agent/ai/index.js');
       const provider = getProvider();
       if (typeof provider.planObjective === 'function') {
-        const proposal = await provider.planObjective({ objective, availableSteps, maxSteps });
+        const proposal = await provider.planObjective({ objective, availableSteps, maxSteps, memory: recalledMemory });
         plan = buildObjectivePlanFromProposal({ objective, proposedSteps: proposal?.steps, maxSteps });
       } else {
         plan = planObjective({ objective, prospectId: input.prospectId, businessName: input.businessName, maxSteps });
@@ -436,6 +445,28 @@ export async function runObjective(input = {}, options = {}) {
         : graph.counts.blocked ? (graph.counts.success ? 'PARTIALLY_COMPLETED' : 'BLOCKED')
           : 'COMPLETED';
 
+  const memoryEpisodeId = input.memoryEpisodeId || `${input.taskId || 'objective'}:${plan.planId}`;
+  let memoryPersistence = { enabled: Boolean(memoryStore), persisted: false, episodeId: memoryEpisodeId, recalledEpisodes: recalledMemory.length };
+  if (typeof memoryStore?.recordEpisode === 'function') {
+    try {
+      await memoryStore.recordEpisode({
+        id: memoryEpisodeId,
+        taskId: input.taskId || null,
+        objective: plan.objective,
+        objectiveType: plan.objectiveType,
+        status,
+        planner: plan.planner,
+        toolSequence: results.filter((result) => result.tool && result.tool !== 'quality.verify').map((result) => `${result.tool}:${result.status}`),
+        resultSummary: `Objective ${status.toLowerCase()}; ${graph.counts.success} successful graph steps; QA ${qualityGate.status}.`,
+        qualityStatus: qualityGate.status,
+        quality: qualityGate,
+      });
+      memoryPersistence.persisted = true;
+    } catch (error) {
+      memoryPersistence.error = String(error?.message || error).slice(0, 240);
+    }
+  }
+
   return {
     ok: graph.ok && !requiresHumanApproval,
     journeyId: `objective_${nanoid(12)}`,
@@ -445,6 +476,7 @@ export async function runObjective(input = {}, options = {}) {
     validation,
     status,
     qualityGate,
+    memory: memoryPersistence,
     results,
     completedSteps: graph.counts.success,
     blockedSteps: graph.counts.blocked,

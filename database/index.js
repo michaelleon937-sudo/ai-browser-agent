@@ -1261,3 +1261,112 @@ export {
 
 
 export { clientDeliveries, clientDeliveryAttempts } from './client-delivery-store.js';
+
+
+// ── tenant-scoped episodic agent memory ────────────────────────────
+function sanitizeAgentMemoryText(value, maxLength = 2000) {
+  return String(value ?? '')
+    .replace(/(api[_-]?key|token|secret|password)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]')
+    .replace(/Bearer\s+[^\s]+/gi, 'Bearer [REDACTED]')
+    .slice(0, maxLength);
+}
+
+function parseAgentEpisode(row) {
+  if (!row) return null;
+  let toolSequence = [];
+  let quality = {};
+  try { toolSequence = JSON.parse(row.tool_sequence_json || '[]'); } catch {}
+  try { quality = JSON.parse(row.quality_json || '{}'); } catch {}
+  return {
+    id: row.id,
+    tenantId: row.tenant_id,
+    taskId: row.task_id,
+    objective: row.objective,
+    objectiveType: row.objective_type,
+    status: row.status,
+    planner: row.planner,
+    toolSequence,
+    resultSummary: row.result_summary,
+    qualityStatus: row.quality_status,
+    quality,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export const agentMemory = {
+  recordEpisode({ id, taskId, objective, objectiveType, status, planner, toolSequence = [], resultSummary, qualityStatus, quality = {} } = {}) {
+    if (!id || !objective) throw new Error('episode id and objective are required');
+    if (!status) throw new Error('episode status is required');
+    const now = new Date().toISOString();
+    const tenantId = currentTaskTenantId();
+    const safeTools = [...new Set((Array.isArray(toolSequence) ? toolSequence : [])
+      .map((tool) => sanitizeAgentMemoryText(tool, 100)).filter(Boolean))].slice(0, 40);
+    const qualitySnapshot = {
+      status: sanitizeAgentMemoryText(qualityStatus || quality.status || 'UNKNOWN', 40),
+      verifiedStepCount: Math.max(0, Number(quality.verifiedStepCount) || 0),
+      expectedStepCount: Math.max(0, Number(quality.expectedStepCount) || 0),
+      issueCount: Array.isArray(quality.issues) ? quality.issues.length : Math.max(0, Number(quality.issueCount) || 0),
+    };
+    getDb().prepare(`
+      INSERT INTO agent_episodes
+        (id, tenant_id, task_id, objective, objective_type, status, planner, tool_sequence_json, result_summary, quality_status, quality_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        task_id = excluded.task_id,
+        objective = excluded.objective,
+        objective_type = excluded.objective_type,
+        status = excluded.status,
+        planner = excluded.planner,
+        tool_sequence_json = excluded.tool_sequence_json,
+        result_summary = excluded.result_summary,
+        quality_status = excluded.quality_status,
+        quality_json = excluded.quality_json,
+        updated_at = excluded.updated_at
+      WHERE agent_episodes.tenant_id = excluded.tenant_id
+    `).run(
+      String(id), tenantId, taskId || null,
+      sanitizeAgentMemoryText(objective, 2000),
+      objectiveType ? sanitizeAgentMemoryText(objectiveType, 80) : null,
+      sanitizeAgentMemoryText(status, 40),
+      planner ? sanitizeAgentMemoryText(planner, 100) : null,
+      JSON.stringify(safeTools),
+      sanitizeAgentMemoryText(resultSummary, 500),
+      qualitySnapshot.status,
+      JSON.stringify(qualitySnapshot),
+      now, now,
+    );
+    return this.getEpisode(String(id));
+  },
+
+  getEpisode(id) {
+    return parseAgentEpisode(getDb().prepare(
+      'SELECT * FROM agent_episodes WHERE id = ? AND tenant_id = ?',
+    ).get(String(id), currentTaskTenantId()));
+  },
+
+  listEpisodes({ objectiveType, status, limit = 100 } = {}) {
+    const clauses = ['tenant_id = ?'];
+    const params = [currentTaskTenantId()];
+    if (objectiveType) { clauses.push('objective_type = ?'); params.push(String(objectiveType)); }
+    if (status) { clauses.push('status = ?'); params.push(String(status)); }
+    params.push(Math.max(1, Math.min(Number(limit) || 100, 500)));
+    return getDb().prepare(
+      `SELECT * FROM agent_episodes WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC LIMIT ?`,
+    ).all(...params).map(parseAgentEpisode);
+  },
+
+  recallEpisodes({ objective, objectiveType, limit = 5 } = {}) {
+    const tokens = new Set((String(objective || '').toLowerCase().match(/[a-z0-9]{3,}/g) || []).slice(0, 40));
+    return this.listEpisodes({ limit: 200 }).map((episode) => {
+      const priorTokens = new Set((episode.objective.toLowerCase().match(/[a-z0-9]{3,}/g) || []).slice(0, 80));
+      let score = objectiveType && episode.objectiveType === objectiveType ? 4 : 0;
+      for (const token of tokens) if (priorTokens.has(token)) score += 1;
+      if (episode.status === 'COMPLETED') score += 0.5;
+      if (episode.qualityStatus === 'PASSED') score += 0.5;
+      return { ...episode, relevanceScore: score };
+    }).filter((episode) => episode.relevanceScore > 0)
+      .sort((a, b) => b.relevanceScore - a.relevanceScore || String(b.updatedAt).localeCompare(String(a.updatedAt)))
+      .slice(0, Math.max(1, Math.min(Number(limit) || 5, 20)));
+  },
+};

@@ -806,3 +806,24 @@ CREATE INDEX IF NOT EXISTS idx_autonomous_loops_status ON autonomous_loops(statu
 CREATE TABLE IF NOT EXISTS autonomous_loop_checkpoints (id TEXT PRIMARY KEY, loop_id TEXT NOT NULL, checkpoint_no INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'RUNNING', snapshot_json TEXT, outcome_json TEXT, strategy_before_json TEXT, strategy_after_json TEXT, exceptions_json TEXT, actions_json TEXT, started_at TEXT NOT NULL, finished_at TEXT, FOREIGN KEY (loop_id) REFERENCES autonomous_loops(id) ON DELETE CASCADE);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_loop_checkpoint_no ON autonomous_loop_checkpoints(loop_id, checkpoint_no);
 CREATE INDEX IF NOT EXISTS idx_loop_checkpoints_status ON autonomous_loop_checkpoints(status);
+
+-- Tenant-scoped episodic memory for autonomous objective planning and verification.
+CREATE TABLE IF NOT EXISTS agent_episodes (
+  id                  TEXT PRIMARY KEY,
+  tenant_id           TEXT NOT NULL DEFAULT 'legacy',
+  task_id             TEXT,
+  objective           TEXT NOT NULL,
+  objective_type      TEXT,
+  status              TEXT NOT NULL,
+  planner             TEXT,
+  tool_sequence_json  TEXT NOT NULL DEFAULT '[]',
+  result_summary      TEXT,
+  quality_status      TEXT,
+  quality_json        TEXT NOT NULL DEFAULT '{}',
+  created_at          TEXT NOT NULL,
+  updated_at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_episodes_tenant_type_updated
+  ON agent_episodes (tenant_id, objective_type, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_episodes_tenant_task
+  ON agent_episodes (tenant_id, task_id);
