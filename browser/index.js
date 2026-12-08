@@ -3,9 +3,9 @@
 // API.
 //
 // Session ownership is decided per call:
-//   - Inside withTenant(...), work runs against that tenant's own persistent
-//     context (browser/session-registry.js). Cookies and storage cannot cross
-//     tenants because each context is rooted in a separate profile directory.
+//   - Inside a task scope, work runs against that task's own persistent
+//     context; otherwise an isolated tenant default context is used. Cookies
+//     and storage cannot cross task or tenant profile directories.
 //   - Outside any tenant scope, the legacy single shared context is used, so
 //     single-tenant installs and existing callers keep working unchanged.
 //   - With BROWSER_TENANT_ISOLATION=0 the legacy shared context is always used.
@@ -17,7 +17,7 @@ import { chromium } from 'playwright';
 import path from 'node:path';
 import fs from 'node:fs';
 import { config } from '../config/index.js';
-import { currentTenantId, withTenant, requireTenantId } from './tenant-context.js';
+import { currentTenantId, currentTaskId, withTenant, withTask, requireTenantId } from './tenant-context.js';
 import { withTenantPage, listSessions, closeAll as closeAllTenantSessions } from './session-registry.js';
 
 
@@ -75,9 +75,9 @@ async function ensureLaunched() {
 }
 
 
-/** True when the caller has a tenant bound and isolation is enabled. */
+/** True for task-scoped work or tenant-scoped work when isolation is enabled. */
 function tenantScoped() {
-  return config.browser.tenantIsolation && Boolean(currentTenantId());
+  return Boolean(currentTenantId()) && (config.browser.tenantIsolation || Boolean(currentTaskId()));
 }
 
 
@@ -111,7 +111,7 @@ async function ensureTargetPresent(page, target) {
 
 async function withPage(fn) {
   if (tenantScoped()) {
-    return withTenantPage(currentTenantId(), (page) => fn(page));
+    return withTenantPage(currentTenantId(), (page) => fn(page), { taskId: currentTaskId() });
   }
   const page = await ensureLaunched();
   return fn(page);
@@ -120,7 +120,7 @@ async function withPage(fn) {
 /** Run fn with this tenant's context, for operations that need the context. */
 async function withContext(fn) {
   if (tenantScoped()) {
-    return withTenantPage(currentTenantId(), (_page, context) => fn(context));
+    return withTenantPage(currentTenantId(), (_page, context) => fn(context), { taskId: currentTaskId() });
   }
   await ensureLaunched();
   return fn(contextInstance);
@@ -305,7 +305,7 @@ const api = {
     // Track the newest tab as the active page for this scope only.
     if (tenantScoped()) {
       const { getSession } = await import('./session-registry.js');
-      const session = getSession(currentTenantId());
+      const session = getSession(currentTenantId(), currentTaskId());
       if (session) session.page = page;
     } else {
       pageInstance = page;
@@ -324,7 +324,7 @@ const api = {
       const remaining = context.pages()[0] || null;
       if (tenantScoped()) {
         const { getSession } = await import('./session-registry.js');
-        const session = getSession(currentTenantId());
+        const session = getSession(currentTenantId(), currentTaskId());
         if (session) session.page = remaining;
       } else {
         pageInstance = remaining;
@@ -367,9 +367,17 @@ const api = {
     // Close only the caller's own scope. A tenant closing its session must not
     // tear down other tenants' browsers.
     if (tenantScoped()) {
+      const { closeTask, closeTenant } = await import('./session-registry.js');
+      const taskId = currentTaskId();
+      if (taskId) await closeTask(currentTenantId(), taskId);
+      else await closeTenant(currentTenantId());
+      return;
+    }
+    if (currentTenantId()) {
       const { closeTenant } = await import('./session-registry.js');
       await closeTenant(currentTenantId());
-      return;
+    } else {
+      await closeAllTenantSessions();
     }
     try { if (contextInstance) await contextInstance.close(); } catch {}
     pageInstance = null;
@@ -382,10 +390,12 @@ const api = {
     withTenant,
     requireTenantId,
     currentTenantId,
+    currentTaskId,
+    withTask,
     listSessions,
   },
 };
 
 
-export { withTenant, requireTenantId, currentTenantId, listSessions, closeAllTenantSessions };
+export { withTenant, withTask, requireTenantId, currentTenantId, currentTaskId, listSessions, closeAllTenantSessions };
 export default api;

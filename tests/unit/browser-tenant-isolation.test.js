@@ -16,12 +16,13 @@ const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aba-tenant-'));
 process.env.DATA_DIR = tmpRoot;
 process.env.BROWSER_USER_DATA_DIR = path.join(tmpRoot, 'profiles');
 process.env.BROWSER_TENANT_ISOLATION = '1';
-process.env.BROWSER_MAX_TENANT_CONTEXTS = '4';
+process.env.BROWSER_MAX_TENANT_CONTEXTS = '8';
 process.env.BROWSER_CONTEXT_IDLE_TIMEOUT_MS = '60000';
 
-const { withTenant, isValidTenantId, requireTenantId, currentTenantId, TenantScopeError } =
+const { withTenant, withTask, isValidTenantId, isValidTaskId, requireTenantId, requireTaskId, currentTenantId, currentTaskId, TenantScopeError, TaskScopeError } =
   await import('../../browser/tenant-context.js');
 const registry = await import('../../browser/session-registry.js');
+const { closeTask } = registry;
 const browserApi = (await import('../../browser/index.js')).default;
 
 // localStorage is disabled on data: URLs, so serve a real http origin.
@@ -62,10 +63,15 @@ describe('tenant id validation', () => {
     expect(isValidTenantId('')).toBe(false);
     expect(isValidTenantId('a'.repeat(65))).toBe(false);
     expect(isValidTenantId(null)).toBe(false);
+    expect(isValidTaskId('task-1.run_2')).toBe(true);
+    expect(isValidTaskId('../escape')).toBe(false);
+    expect(isValidTaskId('a/b')).toBe(false);
   });
 
   it('refuses to bind an invalid tenant', () => {
     expect(() => withTenant('../escape', () => 1)).toThrow(TenantScopeError);
+    expect(() => withTask('../escape', () => 1)).toThrow(TaskScopeError);
+    expect(() => requireTaskId()).toThrow(TaskScopeError);
   });
 });
 
@@ -84,6 +90,26 @@ describe('tenant context propagation', () => {
 
   it('requireTenantId fails loudly outside any scope', () => {
     expect(() => requireTenantId()).toThrow(TenantScopeError);
+  });
+
+  it('binds a task to the current tenant across async work', async () => {
+    const result = await withTenant('tenant-a', () => withTask('task-a.run-1', async () => {
+      expect(currentTenantId()).toBe('tenant-a');
+      expect(currentTaskId()).toBe('task-a.run-1');
+      expect(requireTaskId()).toBe('task-a.run-1');
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      return { tenantId: currentTenantId(), taskId: currentTaskId() };
+    }));
+    expect(result).toEqual({ tenantId: 'tenant-a', taskId: 'task-a.run-1' });
+    expect(currentTenantId()).toBeUndefined();
+    expect(currentTaskId()).toBeUndefined();
+  });
+
+  it('clears the previous task when switching tenants', async () => {
+    const taskId = await withTenant('tenant-a', () => withTask('task-a', () =>
+      withTenant('tenant-b', () => currentTaskId())
+    ));
+    expect(taskId).toBeUndefined();
   });
 
   it('isolates concurrent tenants from each other', async () => {
@@ -108,22 +134,47 @@ describe('real browser storage isolation', () => {
     expect(fromB).toBe('secret-b');
   });
 
-  it('gives each tenant a distinct profile directory', () => {
+  it('gives each tenant and task a distinct profile directory', () => {
     const a = registry.__testing.profileDirFor('tenant-a');
     const b = registry.__testing.profileDirFor('tenant-b');
+    const taskA = registry.__testing.profileDirFor('tenant-a', 'task-one');
+    const taskB = registry.__testing.profileDirFor('tenant-a', 'task-two');
     const legacy = registry.__testing.profileDirFor('legacy');
+    const legacyTask = registry.__testing.profileDirFor('legacy', 'task-one');
     expect(a).not.toBe(b);
     expect(a.endsWith(path.join('tenants', 'tenant-a'))).toBe(true);
     expect(b.endsWith(path.join('tenants', 'tenant-b'))).toBe(true);
+    expect(taskA).not.toBe(taskB);
+    expect(taskA.endsWith(path.join('tenants', 'tenant-a', 'tasks', 'task-one'))).toBe(true);
     expect(legacy).toBe(path.join(tmpRoot, 'profiles'));
+    expect(legacyTask).toBe(path.join(tmpRoot, 'profiles', 'tasks', 'task-one'));
   });
 
-  it('keeps one session per tenant', () => {
+  it('keeps each tenant/task session uniquely keyed', () => {
     const sessions = registry.listSessions();
-    const ids = sessions.map((s) => s.tenantId);
-    expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).toContain('tenant-a');
-    expect(ids).toContain('tenant-b');
+    const keys = sessions.map((s) => s.tenantId + ':' + (s.taskId || 'default'));
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(sessions.map((s) => s.tenantId)).toContain('tenant-a');
+    expect(sessions.map((s) => s.tenantId)).toContain('tenant-b');
+  });
+
+  it('does not leak localStorage between tasks belonging to the same tenant', async () => {
+    await withTenant('tenant-a', () => withTask('task-one', () => setMarker('secret-task-one')));
+    await withTenant('tenant-a', () => withTask('task-two', () => setMarker('secret-task-two')));
+    const fromOne = await withTenant('tenant-a', () => withTask('task-one', () => readMarker()));
+    const fromTwo = await withTenant('tenant-a', () => withTask('task-two', () => readMarker()));
+    expect(fromOne).toBe('secret-task-one');
+    expect(fromTwo).toBe('secret-task-two');
+  });
+
+  it('closes only the requested task session', async () => {
+    await withTenant('tenant-a', () => withTask('task-close-one', () => setMarker('one')));
+    await withTenant('tenant-a', () => withTask('task-close-two', () => setMarker('two')));
+    expect(registry.getSession('tenant-a', 'task-close-one')).toBeDefined();
+    expect(registry.getSession('tenant-a', 'task-close-two')).toBeDefined();
+    await closeTask('tenant-a', 'task-close-one');
+    expect(registry.getSession('tenant-a', 'task-close-one')).toBeUndefined();
+    expect(registry.getSession('tenant-a', 'task-close-two')).toBeDefined();
   });
 
   it('a third tenant sees no marker at all', async () => {

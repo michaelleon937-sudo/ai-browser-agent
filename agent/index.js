@@ -3,7 +3,7 @@
 // Full implementation restored after accidental empty push.
 
 import browser from '../browser/index.js';
-import { tasks, runs, steps, errors as dbErrors, websiteSamples, prospects, opportunities, samples, proposals, outreachMessages, assertOutreachOwnership } from '../database/index.js';
+import { tasks, runs, steps, errors as dbErrors, websiteSamples, prospects, opportunities, samples, proposals, outreachMessages, assertOutreachOwnership, LEGACY_TENANT } from '../database/index.js';
 import { config, redact } from '../config/index.js';
 import { getProvider, isKnownTool, ACTION_TOOLS, isSensitive } from './ai/index.js';
 import { notify } from '../notifications/index.js';
@@ -16,6 +16,8 @@ import { generateProposal } from '../integrations/proposal-generation.js';
 import { webSearch } from '../integrations/web-search.js';
 import { buildOutreachDraft } from '../integrations/outreach-prep.js';
 import { hasCompletionEvidence } from './completion-evidence.js';
+import { randomUUID } from 'node:crypto';
+import { currentTenantId, withTenant, withTask } from '../browser/tenant-context.js';
 import { buildSupervisorObjectiveInput } from '../orchestration/supervisor-approval.js';
 import { resolveAgentTaskContext } from './task-context.js';
 import { runObjective, buildObjectivePlanFromProposal, listDefaultSpecialists } from '../orchestration/objective-engine.js';
@@ -32,7 +34,7 @@ export function cancelRun(runId) {
   return { cancelled: true, alreadyRequested: Boolean(controller?.signal.aborted), runId: key };
 }
 
-export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: providedRunId } = {}) {
+async function runAgentInternal({ taskId, goal: providedGoal, onEvent, runId: providedRunId } = {}) {
   const { task, goal, existingRun } = resolveAgentTaskContext({
     taskId,
     goal: providedGoal,
@@ -292,6 +294,26 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
     activeRunControllers.delete(runKey);
     runs.bumpSteps(run.id, { total: state.steps.length, done: state.steps.length, retries: state.retriesTotal });
   }
+}
+
+/**
+ * Run every agent execution inside a tenant + unique task/run browser scope.
+ * A task's browser profile is never shared with another task or concurrent run.
+ * The context is closed when the run finishes, including failure paths.
+ */
+export async function runAgent(options = {}) {
+  const tenantId = currentTenantId() || LEGACY_TENANT;
+  const taskPart = String(options.taskId || 'ad-hoc').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 16);
+  const runPart = String(options.runId || randomUUID()).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 36);
+  const browserTaskScope = `${taskPart}-${runPart}`;
+
+  return withTenant(tenantId, () => withTask(browserTaskScope, async () => {
+    try {
+      return await runAgentInternal(options);
+    } finally {
+      try { await browser.close(); } catch {}
+    }
+  }));
 }
 
 async function observeLight() {
