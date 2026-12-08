@@ -19,9 +19,11 @@ export function resolveAgentTaskContext({ taskId, goal: providedGoal, runId, tas
     throw new Error('agent run does not belong to the supplied task');
   }
 
-  const goal = typeof providedGoal === 'string' && providedGoal.trim()
-    ? providedGoal.trim()
-    : task?.goal;
+  const normalizedProvidedGoal = typeof providedGoal === 'string' ? providedGoal.trim() : '';
+  if (task && normalizedProvidedGoal && normalizedProvidedGoal !== task.goal) {
+    throw new Error('provided goal does not match the durable task goal');
+  }
+  const goal = task?.goal || normalizedProvidedGoal;
   if (typeof goal !== 'string' || !goal.trim()) {
     throw new Error('runAgent requires either a valid taskId or a non-empty goal');
   }

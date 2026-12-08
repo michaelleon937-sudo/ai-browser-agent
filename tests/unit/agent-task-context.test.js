@@ -46,6 +46,18 @@ describe('durable agent task context', () => {
     expect(() => resolveAgentTaskContext({ runId: 'run-legacy', tasksStore: legacy.tasksStore, runsStore: legacy.runsStore })).toThrow(/no durable task context/);
   });
 
+  it('rejects a new goal that does not match an existing durable task', () => {
+    const existingTask = { id: 'task-1', goal: 'Continue the saved research task' };
+    const existingRun = { id: 'run-1', task_id: 'task-1' };
+    const { tasksStore, runsStore } = stores({ existingTask, existingRun });
+    expect(() => resolveAgentTaskContext({
+      runId: 'run-1',
+      goal: 'Start a different task',
+      tasksStore,
+      runsStore,
+    })).toThrow(/does not match the durable task goal/);
+  });
+
   it('rejects empty goals and unknown task IDs', () => {
     const { tasksStore, runsStore } = stores();
     expect(() => resolveAgentTaskContext({ goal: '   ', tasksStore, runsStore })).toThrow(/non-empty goal/);

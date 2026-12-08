@@ -267,6 +267,15 @@ it('retries a transient specialist failure once by default before QA', async () 
 });
 
 describe('supervisor objective approval scope', () => {
+  it('requires durable task context before starting an objective', async () => {
+    const { buildSupervisorObjectiveInput } = await import('../../orchestration/supervisor-approval.js');
+    expect(() => buildSupervisorObjectiveInput({
+      args: { objective: 'Repair a repository', plan: { steps: [{ id: 'branch', tool: 'github.create_repair_branch' }] } },
+      context: {},
+    })).toThrow(/durable task context/);
+  });
+
+
   it('does not turn one outer approval into blanket approval for every specialist step', async () => {
     const { buildSupervisorObjectiveInput } = await import('../../orchestration/supervisor-approval.js');
     const input = buildSupervisorObjectiveInput({
@@ -298,6 +307,6 @@ describe('supervisor objective approval scope', () => {
     });
     expect(input).toMatchObject({ taskId: 'task-approval-1', resume: true, approvedStepIds: ['branch'], proposedSteps: null });
     expect(() => buildSupervisorObjectiveInput({ args: { objective: 'Repair', resume: true }, context: {} }))
-      .toThrow(/durable task context/);
+      .toThrow(/original task context/);
   });
 });

@@ -2,13 +2,14 @@
 export function buildSupervisorObjectiveInput({ args = {}, context = {} } = {}) {
   const objective = typeof args.objective === 'string' ? args.objective.trim() : '';
   if (!objective) throw new Error('supervisor objective is required');
-  if (!context.taskId) throw new Error('supervisor objective execution requires a durable task context');
   const resume = args.resume === true;
+  if (!context.taskId) {
+    throw new Error(resume
+      ? 'supervisor resume requires the original task context'
+      : 'supervisor objective execution requires a durable task context');
+  }
   if (!resume && !Array.isArray(args.plan?.steps)) {
     throw new Error('supervisor objective requires plan.steps unless resuming a saved task');
-  }
-  if (resume && !context.taskId) {
-    throw new Error('supervisor objective resume requires the original task context');
   }
   if (args.approvedStepIds !== undefined && !Array.isArray(args.approvedStepIds)) {
     throw new Error('approvedStepIds must be an array of explicitly approved step IDs');
