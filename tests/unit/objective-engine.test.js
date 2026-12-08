@@ -135,15 +135,27 @@ describe('model-driven objective planning', () => {
         return verifyObjectiveDependencies({ expectedSteps: args.expectedSteps, dependencies: context.dependencies });
       } } },
     ]);
+    const recordedEpisodes = [];
+    const memoryStore = {
+      recallEpisodes: ({ objective }) => [{ id: 'prior-revenue', objective, status: 'COMPLETED', qualityStatus: 'PASSED', toolSequence: ['revenue.intelligence:success'] }],
+      recordEpisode: (episode) => { recordedEpisodes.push(episode); return episode; },
+    };
     const result = await runObjective({ objective: 'Review recent revenue' }, {
       registry,
-      planGenerator: async ({ availableSteps }) => {
+      memoryStore,
+      planGenerator: async ({ availableSteps, memory }) => {
         expect(availableSteps.some((step) => step.tool === 'revenue.intelligence')).toBe(true);
+        expect(memory).toHaveLength(1);
+        expect(memory[0].id).toBe('prior-revenue');
         return { steps: [{ id: 'revenue', tool: 'revenue.intelligence', args: { days: 7 }, dependsOn: [], reason: 'Synthetic planning test.' }] };
       },
     });
     expect(result.plan.planner).toBe('MODEL_DECOMPOSED_ORCHESTRATOR');
     expect(result.status).toBe('COMPLETED');
     expect(result.qualityGate.status).toBe('PASSED');
+    expect(result.memory.persisted).toBe(true);
+    expect(result.memory.recalledEpisodes).toBe(1);
+    expect(recordedEpisodes).toHaveLength(1);
+    expect(recordedEpisodes[0].qualityStatus).toBe('PASSED');
   });
 });

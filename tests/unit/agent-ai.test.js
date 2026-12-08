@@ -10,6 +10,23 @@ describe('agent/ai', () => {
     process.env = { ...originalEnv };
   });
 
+  it('exposes model-driven objective planning in Cloudflare and OpenAI-compatible providers', async () => {
+    process.env.NODE_ENV = 'test';
+    process.env.AI_PROVIDER = 'cloudflare';
+    process.env.CF_ACCOUNT_ID = 'test-account';
+    process.env.CF_API_TOKEN = 'test-token';
+    vi.resetModules();
+    const cloudflareModule = await import('../../agent/ai/index.js?cloudflare-planner-contract');
+    expect(typeof cloudflareModule.getProvider().planObjective).toBe('function');
+
+    process.env.AI_PROVIDER = 'openai-compatible';
+    process.env.OPENAI_API_KEY = 'test-api-key';
+    process.env.OPENAI_BASE_URL = 'https://example.invalid/v1';
+    vi.resetModules();
+    const openaiModule = await import('../../agent/ai/index.js?openai-planner-contract');
+    expect(typeof openaiModule.getProvider().planObjective).toBe('function');
+  });
+
   it('knows core browser tools', () => {
     expect(isKnownTool('browser_navigate')).toBe(true);
     expect(isKnownTool('browser_click')).toBe(true);

@@ -307,14 +307,25 @@ export async function runObjective(input = {}, options = {}) {
   let resumeFrom = input.resumeFrom || null;
   let plan = input.plan || resumeFrom?.plan || null;
   let memoryStore = options.memoryStore || null;
+  let memoryLoadError = null;
   if (!memoryStore && !options.disableMemory && process.env.NODE_ENV !== 'test') {
-    const database = await import('../database/index.js');
-    memoryStore = database.agentMemory;
+    try {
+      const database = await import('../database/index.js');
+      memoryStore = database.agentMemory;
+    } catch (error) {
+      memoryLoadError = String(error?.message || error).slice(0, 240);
+    }
   }
   const memoryObjective = input.objective || input.goal || input.body || plan?.objective || '';
-  const recalledMemory = typeof memoryStore?.recallEpisodes === 'function'
-    ? memoryStore.recallEpisodes({ objective: memoryObjective, objectiveType: classifyObjective(memoryObjective), limit: 5 })
-    : [];
+  let recalledMemory = [];
+  let memoryRecallError = null;
+  if (typeof memoryStore?.recallEpisodes === 'function') {
+    try {
+      recalledMemory = memoryStore.recallEpisodes({ objective: memoryObjective, objectiveType: classifyObjective(memoryObjective), limit: 5 });
+    } catch (error) {
+      memoryRecallError = String(error?.message || error).slice(0, 240);
+    }
+  }
   if (!plan && input.resume === true && input.taskId) {
     resumeFrom = await loadTaskCheckpoint(input.taskId);
     plan = resumeFrom?.plan || null;
@@ -446,7 +457,7 @@ export async function runObjective(input = {}, options = {}) {
           : 'COMPLETED';
 
   const memoryEpisodeId = input.memoryEpisodeId || `${input.taskId || 'objective'}:${plan.planId}`;
-  let memoryPersistence = { enabled: Boolean(memoryStore), persisted: false, episodeId: memoryEpisodeId, recalledEpisodes: recalledMemory.length };
+  let memoryPersistence = { enabled: Boolean(memoryStore), persisted: false, episodeId: memoryEpisodeId, recalledEpisodes: recalledMemory.length, ...(memoryLoadError ? { loadError: memoryLoadError } : {}), ...(memoryRecallError ? { recallError: memoryRecallError } : {}) };
   if (typeof memoryStore?.recordEpisode === 'function') {
     try {
       await memoryStore.recordEpisode({
