@@ -15,6 +15,7 @@ import { createSample } from '../integrations/sample-generation.js';
 import { generateProposal } from '../integrations/proposal-generation.js';
 import { webSearch } from '../integrations/web-search.js';
 import { buildOutreachDraft } from '../integrations/outreach-prep.js';
+import { hasCompletionEvidence } from './completion-evidence.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -123,10 +124,24 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
       event({ type: 'step_planned', step: { tool: action.tool, args: action.args, reasoning: action.reasoning } });
 
       if (action.tool === 'task_complete') {
+        const result = typeof action.args?.result === 'string' ? action.args.result.trim() : '';
+        const evidencePresent = hasCompletionEvidence(state.steps);
+        const reason = !result
+          ? 'Completion rejected: task_complete requires a non-empty result.'
+          : !evidencePresent
+            ? 'Completion rejected: no successful tool execution with a non-empty observation was recorded.'
+            : null;
         const stepRow = steps.create({ runId: run.id, seq: state.steps.length + 1, action, reasoning: action.reasoning });
         steps.start(stepRow.id);
-        steps.finish(stepRow.id, { status: 'success', observation: { result: action.args?.result } });
-        state.finished = true; state.finalStatus = 'success'; state.finalResult = action.args?.result || null;
+        if (reason) {
+          steps.finish(stepRow.id, { status: 'failed', errorMessage: reason });
+          state.steps.push({ tool: action.tool, action, status: 'failed', errorMessage: reason });
+          event({ type: 'step_failed', stepId: stepRow.id, error: reason });
+          state.finished = true; state.finalStatus = 'failed'; state.finalError = reason;
+        } else {
+          steps.finish(stepRow.id, { status: 'success', observation: { result } });
+          state.finished = true; state.finalStatus = 'success'; state.finalResult = result;
+        }
         break;
       }
       if (action.tool === 'task_fail') {

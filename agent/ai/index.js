@@ -496,7 +496,13 @@ export function getProvider() {
   const name = (config.ai?.provider || 'stub').toLowerCase();
   if (name === 'cloudflare') return cloudflareProvider({ config });
   if (name === 'openai' || name === 'openai-compatible') return openaiCompatibleProvider({ config });
-  return stubProvider();
+  if (name === 'stub') {
+    if (String(config.env || 'production').toLowerCase() === 'production') {
+      throw new Error('AI_PROVIDER=stub is disabled in production; configure cloudflare or openai-compatible');
+    }
+    return stubProvider();
+  }
+  throw new Error(`Unsupported AI provider: ${name}`);
 }
 
 const SENSITIVE_TOOLS = new Set([

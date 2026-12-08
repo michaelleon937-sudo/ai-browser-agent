@@ -158,6 +158,9 @@ export function validate() {
   if (config.ai.provider === 'openai-compatible') {
     if (!config.ai.openai.apiKey) problems.push('OPENAI_API_KEY is required when AI_PROVIDER=openai-compatible');
   }
+  if (String(config.env || 'production').toLowerCase() === 'production' && config.ai.provider === 'stub') {
+    problems.push('AI_PROVIDER=stub is not allowed in production; configure cloudflare or openai-compatible');
+  }
   if (!['stub', 'cloudflare', 'openai-compatible'].includes(config.ai.provider)) {
     problems.push(`Unknown AI_PROVIDER "${config.ai.provider}"`);
   }
