@@ -298,6 +298,6 @@ describe('supervisor objective approval scope', () => {
     });
     expect(input).toMatchObject({ taskId: 'task-approval-1', resume: true, approvedStepIds: ['branch'], proposedSteps: null });
     expect(() => buildSupervisorObjectiveInput({ args: { objective: 'Repair', resume: true }, context: {} }))
-      .toThrow(/original task context/);
+      .toThrow(/durable task context/);
   });
 });
