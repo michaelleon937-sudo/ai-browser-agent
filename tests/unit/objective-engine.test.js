@@ -310,3 +310,45 @@ describe('supervisor objective approval scope', () => {
       .toThrow(/original task context/);
   });
 });
+
+describe('dynamic objective specialist composition', () => {
+  it('spawns a missing specialist from a trusted tool catalog and retires it after execution', async () => {
+    const { runObjective } = await import('../../orchestration/objective-engine.js');
+    const { createAgentRegistry } = await import('../../orchestration/agent-registry.js');
+    const { createSpecialistFactory } = await import('../../orchestration/specialist-factory.js');
+    const registry = createAgentRegistry([]);
+    const factory = createSpecialistFactory({
+      registry,
+      toolCatalog: [{
+        tool: 'revenue.intelligence',
+        handler: async ({ days }) => ({ ok: true, report: { days, total: 42 } }),
+        requiresApproval: false,
+      }],
+    });
+    const { buildObjectivePlanFromProposal } = await import('../../orchestration/objective-engine.js');
+    const plan = buildObjectivePlanFromProposal({
+      objective: 'Review revenue performance',
+      proposedSteps: [{
+        id: 'revenue',
+        tool: 'revenue.intelligence',
+        args: { days: 7 },
+        dependsOn: [],
+        reason: 'Generate a synthetic revenue report.',
+      }],
+      registry,
+      specialistFactory: factory,
+    });
+    const dynamicId = plan.steps[0].agentId;
+    expect(dynamicId).toMatch(/^dynamic_/);
+    expect(registry.resolve({ capability: 'revenue_intelligence', tool: 'revenue.intelligence' })).toBe(dynamicId);
+
+    const result = await runObjective({ plan }, { registry, specialistFactory: factory, disableMemory: true });
+    expect(result.status).toBe('COMPLETED');
+    expect(result.results.find((item) => item.tool === 'revenue.intelligence').result.report.total).toBe(42);
+    expect(result.qualityGate.status).toBe('PASSED');
+    expect(result.plan.dynamicSpecialists).toContain(dynamicId);
+
+    factory.dispose();
+    expect(registry.get(dynamicId)).toBeNull();
+  });
+});
