@@ -1,5 +1,5 @@
 import { describe,it,expect } from 'vitest';
-import { classifyObjective,planObjective,validateObjectivePlan,buildObjectivePlanFromProposal,listDefaultSpecialists } from '../../orchestration/objective-engine.js';
+import { classifyObjective,planObjective,validateObjectivePlan,buildObjectivePlanFromProposal,listDefaultSpecialists,listObjectivePlanningTools } from '../../orchestration/objective-engine.js';
 describe('objective-driven orchestration',()=>{
  it('classifies objectives',()=>{expect(classifyObjective('qualify this prospect and present the best offer')).toBe('CLIENT_REVENUE');expect(classifyObjective('increase revenue and close more sales')).toBe('REVENUE_GROWTH');});
  it('composes existing intelligence in dependency order',()=>{const p=planObjective({objective:'qualify this prospect and present the best offer',prospectId:'p1'});expect(p.steps.map(s=>s.tool)).toEqual(['client.intelligence','client.whatsapp_presentation','revenue.intelligence','quality.verify']);expect(p.steps[1].dependsOn).toContain(p.steps[0].id);expect(p.steps[3].dependsOn).toEqual(p.steps.slice(0,3).map(s=>s.id));expect(validateObjectivePlan(p).ok).toBe(true);});
@@ -196,5 +196,45 @@ describe('supervisor capability discovery contracts', () => {
     expect(software.toolGuidance['github.modify_file'].requiredArgs).toEqual(['branch', 'path', 'content', 'message']);
     expect(software.toolGuidance['github.get_test_results'].optionalArgs).toContain('headSha');
     expect(software.toolGuidance['github.create_pull_request'].constraints).toContain('Creates or reuses a draft PR only.');
+  });
+});
+
+describe('objective planner argument contracts', () => {
+  it('exposes required arguments and approval requirements to the dynamic planner', () => {
+    const tools = listObjectivePlanningTools();
+    const modify = tools.find((tool) => tool.tool === 'github.modify_file');
+    expect(modify.requiresApproval).toBe(true);
+    expect(modify.argumentGuidance.requiredArgs).toEqual(['branch', 'path', 'content', 'message']);
+  });
+
+  it('rejects model plans that omit required specialist arguments', () => {
+    expect(() => buildObjectivePlanFromProposal({
+      objective: 'Repair the repository',
+      proposedSteps: [{ id: 'branch', tool: 'github.create_repair_branch', args: {}, dependsOn: [] }],
+    })).toThrow(/omitted required args.*branch/);
+  });
+});
+
+describe('supervisor objective approval scope', () => {
+  it('does not turn one outer approval into blanket approval for every specialist step', async () => {
+    const { buildSupervisorObjectiveInput } = await import('../../orchestration/supervisor-approval.js');
+    const input = buildSupervisorObjectiveInput({
+      args: { objective: 'Repair a repository', plan: { steps: [{ id: 'branch', tool: 'github.create_repair_branch', args: {}, dependsOn: [] }] } },
+      context: { taskId: 'task-approval-1' },
+    });
+    expect(input.approvedStepIds).toEqual([]);
+    expect(input.taskId).toBe('task-approval-1');
+    expect(input.resume).toBe(false);
+  });
+
+  it('resumes the original task only with explicitly approved step IDs', async () => {
+    const { buildSupervisorObjectiveInput } = await import('../../orchestration/supervisor-approval.js');
+    const input = buildSupervisorObjectiveInput({
+      args: { objective: 'Repair a repository', resume: true, approvedStepIds: ['branch'] },
+      context: { taskId: 'task-approval-1' },
+    });
+    expect(input).toMatchObject({ taskId: 'task-approval-1', resume: true, approvedStepIds: ['branch'], proposedSteps: null });
+    expect(() => buildSupervisorObjectiveInput({ args: { objective: 'Repair', resume: true }, context: {} }))
+      .toThrow(/original task context/);
   });
 });

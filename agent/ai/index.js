@@ -503,7 +503,7 @@ export const ACTION_TOOLS = [
   {
     type: 'function',
     name: 'supervisor_execute_objective',
-    description: 'Use supervisor_get_capabilities to discover registered specialist ids and tool names, then execute an explicit dependency-aware objective plan using only those tools. This action ALWAYS pauses for human approval before execution. Repository changes must use repair/* branches, CI runs require approval, pull requests are draft-only, and production deploy/merge/payment/email-send actions are forbidden.',
+    description: 'Use supervisor_get_capabilities to discover registered specialist ids, tools and argument contracts, then execute an explicit dependency-aware plan. This action requires human approval. A single objective approval does NOT approve every specialist action: gated steps pause independently. Resume the same task with resume=true and explicitly list only the step IDs the human approved in approvedStepIds. Repository changes must use repair/* branches, pull requests are draft-only, and production deploy/merge/payment/email-send actions are forbidden.',
     parameters: {
       type: 'object',
       properties: {
@@ -531,6 +531,8 @@ export const ACTION_TOOLS = [
         maxSteps: { type: 'number', description: 'Optional bounded maximum number of objective steps.' },
         maxConcurrency: { type: 'number', description: 'Optional bounded parallelism.' },
         maxRetries: { type: 'number', description: 'Optional bounded retry count.' },
+        approvedStepIds: { type: 'array', items: { type: 'string' }, description: 'Explicitly human-approved gated step IDs only. Never populate automatically.' },
+        resume: { type: 'boolean', description: 'Resume the same durable objective task after an approval pause; requires the existing task context and omits a new plan.' },
       },
       required: ['objective', 'plan'],
     },

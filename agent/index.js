@@ -16,6 +16,7 @@ import { generateProposal } from '../integrations/proposal-generation.js';
 import { webSearch } from '../integrations/web-search.js';
 import { buildOutreachDraft } from '../integrations/outreach-prep.js';
 import { hasCompletionEvidence } from './completion-evidence.js';
+import { buildSupervisorObjectiveInput } from '../orchestration/supervisor-approval.js';
 import { runObjective, buildObjectivePlanFromProposal, listDefaultSpecialists } from '../orchestration/objective-engine.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -832,18 +833,19 @@ export async function executeAction(action, context = {}) {
     }
     case 'supervisor_execute_objective': {
       if (context.humanApproved !== true) throw new Error('Supervisor objective execution requires an explicit human approval');
-      if (!args.objective || !Array.isArray(args.plan?.steps)) throw new Error('supervisor_execute_objective requires an objective and an explicit plan.steps array');
-      const plan = buildObjectivePlanFromProposal({
-        objective: args.objective,
-        proposedSteps: args.plan.steps,
-        maxSteps: args.maxSteps,
+      const objectiveInput = buildSupervisorObjectiveInput({ args, context });
+      const plan = objectiveInput.resume ? null : buildObjectivePlanFromProposal({
+        objective: objectiveInput.objective,
+        proposedSteps: objectiveInput.proposedSteps,
+        maxSteps: objectiveInput.maxSteps,
       });
-      const approvedStepIds = plan.steps.map((step) => step.id).filter(Boolean);
       return runObjective({
-        objective: args.objective,
-        plan,
-        approvedStepIds,
-        maxSteps: args.maxSteps,
+        objective: objectiveInput.objective,
+        ...(plan ? { plan } : {}),
+        approvedStepIds: objectiveInput.approvedStepIds,
+        taskId: objectiveInput.taskId,
+        resume: objectiveInput.resume,
+        maxSteps: objectiveInput.maxSteps,
       }, {
         maxConcurrency: args.maxConcurrency,
         maxRetries: args.maxRetries,

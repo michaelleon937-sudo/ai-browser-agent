@@ -292,6 +292,17 @@ async function loadTaskCheckpoint(taskId) {
   try { return JSON.parse(row.metadata_json || '{}').objectiveExecution || null; } catch { return null; }
 }
 
+export function listObjectivePlanningTools() {
+  return Object.entries(defs)
+    .filter(([tool]) => tool !== 'quality.verify')
+    .map(([tool, definition]) => ({
+      tool,
+      capability: definition.capability,
+      requiresApproval: definition.requiresApproval === true,
+      argumentGuidance: toolGuidance[tool] || {},
+    }));
+}
+
 export function buildObjectivePlanFromProposal({ objective, proposedSteps, maxSteps = 8 } = {}) {
   const goal = clean(objective);
   if (!goal) throw new Error('objective is required');
@@ -308,6 +319,12 @@ export function buildObjectivePlanFromProposal({ objective, proposedSteps, maxSt
     seen.add(id);
     const args = candidate?.args ?? {};
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error(`model planner returned invalid args for ${id}`);
+    const missingArgs = (toolGuidance[tool]?.requiredArgs || []).filter((name) =>
+      !Object.prototype.hasOwnProperty.call(args, name)
+      || args[name] === null
+      || args[name] === undefined
+      || (typeof args[name] === 'string' && !args[name].trim()));
+    if (missingArgs.length) throw new Error(`model planner omitted required args for ${tool}: ${missingArgs.join(', ')}`);
     const dependsOn = candidate?.dependsOn ?? [];
     if (!Array.isArray(dependsOn) || dependsOn.some((value) => typeof value !== 'string')) {
       throw new Error(`model planner returned invalid dependencies for ${id}`);
@@ -373,9 +390,7 @@ export async function runObjective(input = {}, options = {}) {
   if (!plan) {
     const objective = input.objective || input.goal || input.body;
     const maxSteps = input.maxSteps || 8;
-    const availableSteps = Object.entries(defs)
-      .filter(([tool]) => tool !== 'quality.verify')
-      .map(([tool, definition]) => ({ tool, capability: definition.capability }));
+    const availableSteps = listObjectivePlanningTools();
     if (typeof options.planGenerator === 'function') {
       const proposal = await options.planGenerator({ objective, availableSteps, maxSteps, memory: recalledMemory });
       plan = buildObjectivePlanFromProposal({ objective, proposedSteps: proposal?.steps, maxSteps });
@@ -537,6 +552,7 @@ export async function runObjective(input = {}, options = {}) {
   return {
     ok: graph.ok && !requiresHumanApproval,
     journeyId: `objective_${nanoid(12)}`,
+    taskId: input.taskId || null,
     objective: plan.objective,
     objectiveType: plan.objectiveType,
     plan: effectivePlan,
