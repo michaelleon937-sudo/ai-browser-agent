@@ -75,7 +75,7 @@ async function ensureLaunched() {
 }
 
 
-/** True when the caller has a tenant bound and isolation is enabled. */
+/** True for task-scoped work or tenant-scoped work when isolation is enabled. */
 function tenantScoped() {
   return Boolean(currentTenantId()) && (config.browser.tenantIsolation || Boolean(currentTaskId()));
 }
@@ -373,7 +373,12 @@ const api = {
       else await closeTenant(currentTenantId());
       return;
     }
-    await closeAllTenantSessions();
+    if (currentTenantId()) {
+      const { closeTenant } = await import('./session-registry.js');
+      await closeTenant(currentTenantId());
+    } else {
+      await closeAllTenantSessions();
+    }
     try { if (contextInstance) await contextInstance.close(); } catch {}
     pageInstance = null;
     contextInstance = null;
