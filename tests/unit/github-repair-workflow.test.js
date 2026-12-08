@@ -91,6 +91,29 @@ describe('safe GitHub repair workflow', () => {
     expect(result).toMatchObject({ dispatched: true, ref: 'repair/fix-one' });
   });
 
+  it('returns a dispatch timestamp so the agent can poll only the new branch run', async () => {
+    fetch.mockResolvedValueOnce(response(null, 204));
+    const result = await runTests({ ref: 'repair/fix-one', approved: true });
+    expect(result.dispatchedAt).toBeTruthy();
+    expect(result.ref).toBe('repair/fix-one');
+  });
+
+  it('polls the matching repair branch and requires a successful conclusion when requested', async () => {
+    fetch
+      .mockResolvedValueOnce(response({ workflow_runs: [{ id: 99, status: 'completed', conclusion: 'success', head_branch: 'repair/fix-one', created_at: '2026-12-07T00:00:00Z', html_url: 'https://example.test/run/99' }] }))
+      .mockResolvedValueOnce(response({ jobs: [{ id: 1, name: 'Verify', status: 'completed', conclusion: 'success' }] }));
+    const result = await (await import('../../control/tools/github.js')).getTestResults({ ref: 'repair/fix-one', after: '2026-12-06T00:00:00Z', requireSuccess: true });
+    expect(result.latest).toMatchObject({ id: 99, headBranch: 'repair/fix-one', conclusion: 'success' });
+    expect(result.jobs[0].conclusion).toBe('success');
+    expect(fetch.mock.calls[0][0]).toContain('branch=repair%2Ffix-one');
+  });
+
+  it('fails closed when required CI has not concluded successfully', async () => {
+    fetch.mockResolvedValueOnce(response({ workflow_runs: [{ id: 100, status: 'in_progress', conclusion: null, head_branch: 'repair/fix-one', created_at: new Date().toISOString() }] }));
+    await expect((await import('../../control/tools/github.js')).getTestResults({ ref: 'repair/fix-one', requireSuccess: true }))
+      .rejects.toMatchObject({ status: 409 });
+  });
+
   it('does not swallow non-404 GitHub errors when reading the target file SHA', async () => {
     fetch.mockResolvedValueOnce(response({ message: 'forbidden' }, 403));
     await expect(modifyFile({ branch: 'repair/fix-one', path: 'src/index.js', content: 'x', message: 'fix', approved: true }))

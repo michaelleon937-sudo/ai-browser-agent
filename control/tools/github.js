@@ -132,23 +132,68 @@ export async function createRepairBranch(args = {}) {
 export async function runTests(args = {}) {
   requireApproval('github.run_tests', args);
   const ref = validateRepairBranch(args.ref || args.branch);
+  const dispatchedAt = new Date().toISOString();
   const data = await gh('/actions/workflows/verify.yml/dispatches', { method: 'POST', body: { ref } });
-  return { ok: true, dispatched: true, workflow: 'verify.yml', ref, note: 'Use github.get_test_results to poll the newest Verify workflow run', dispatch: data };
+  return { ok: true, dispatched: true, workflow: 'verify.yml', ref, dispatchedAt, note: 'Use github.get_test_results to poll the newest Verify workflow run', dispatch: data };
 }
 
 export async function getTestResults(args = {}) {
-  if (args.runId) {
-    const run = await gh(`/actions/runs/${encodeURIComponent(args.runId)}`);
-    let jobs = [];
-    try {
-      const jobData = await gh(`/actions/runs/${encodeURIComponent(args.runId)}/jobs`);
-      jobs = (jobData.jobs || []).map((j) => ({ id: j.id, name: j.name, status: j.status, conclusion: j.conclusion }));
-    } catch {}
-    return { ok: true, run: { id: run.id, status: run.status, conclusion: run.conclusion, htmlUrl: run.html_url, headBranch: run.head_branch, event: run.event }, jobs };
+  const waitMs = Math.min(180000, Math.max(0, Number(args.waitForCompletionMs) || 0));
+  const deadline = Date.now() + waitMs;
+  const afterMs = args.after ? Date.parse(args.after) || 0 : 0;
+  const ref = args.ref ? validateRepairBranch(args.ref) : null;
+  let run = null;
+  let jobs = [];
+
+  do {
+    if (args.runId) {
+      run = await gh('/actions/runs/' + encodeURIComponent(args.runId));
+    } else {
+      const query = '/actions/workflows/verify.yml/runs?per_page=20' + (ref ? '&branch=' + encodeURIComponent(ref) : '');
+      const list = await gh(query);
+      const candidates = (list.workflow_runs || [])
+        .filter((item) => !ref || item.head_branch === ref)
+        .filter((item) => !afterMs || Date.parse(item.created_at) >= afterMs)
+        .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+      run = candidates[0] || null;
+    }
+
+    if (run && run.id) {
+      try {
+        const jobData = await gh('/actions/runs/' + encodeURIComponent(run.id) + '/jobs');
+        jobs = (jobData.jobs || []).map((j) => ({ id: j.id, name: j.name, status: j.status, conclusion: j.conclusion }));
+      } catch { jobs = []; }
+    }
+
+    if (!waitMs || (run && run.status === 'completed') || Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(5000, Math.max(0, deadline - Date.now()))));
+  } while (Date.now() <= deadline);
+
+  if (!run) {
+    if (args.requireSuccess) {
+      const err = new Error('No matching Verify workflow run was found for the repair branch');
+      err.status = 409;
+      throw err;
+    }
+    return { ok: true, run: null, latest: null, runs: [], jobs };
   }
-  const list = await gh('/actions/workflows/verify.yml/runs?per_page=5');
-  const runsList = (list.workflow_runs || []).map((r) => ({ id: r.id, status: r.status, conclusion: r.conclusion, htmlUrl: r.html_url, headBranch: r.head_branch, createdAt: r.created_at }));
-  return { ok: true, runs: runsList, latest: runsList[0] || null };
+
+  const summary = {
+    id: run.id,
+    status: run.status,
+    conclusion: run.conclusion,
+    htmlUrl: run.html_url,
+    headBranch: run.head_branch,
+    event: run.event,
+    createdAt: run.created_at,
+  };
+  if (args.requireSuccess && (run.status !== 'completed' || run.conclusion !== 'success')) {
+    const err = new Error('Verify workflow did not succeed (status=' + run.status + ', conclusion=' + (run.conclusion || 'pending') + ')');
+    err.status = 409;
+    err.details = { run: summary, jobs };
+    throw err;
+  }
+  return { ok: true, run: summary, latest: summary, runs: [summary], jobs };
 }
 
 export async function modifyFile(args = {}) {
