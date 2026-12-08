@@ -61,6 +61,15 @@ describe('completion evidence gate', () => {
     }])).toBe(false);
   });
 
+
+
+  it('accepts a successful proposal receipt while the opportunity awaits human approval', () => {
+    expect(hasCompletionEvidence([{ tool: 'save_proposal', status: 'success', observation: {
+      success: true, proposalId: 'proposal-1', opportunityId: 'opportunity-1', sampleId: 'sample-1',
+      status: 'READY', opportunityStatus: 'AWAITING_APPROVAL',
+    } }])).toBe(true);
+  });
+
   it('accepts successful recovery evidence even when an earlier attempt failed', () => {
     expect(hasCompletionEvidence([
       { tool: 'browser_click', status: 'failed', errorMessage: 'stale target' },

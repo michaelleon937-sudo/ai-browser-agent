@@ -827,7 +827,7 @@ export async function executeAction(action, context = {}) {
       });
       proposals.markReady(saved.id);
       opportunities.updateOpportunity(args.opportunityId, { status: 'AWAITING_APPROVAL' });
-      return { success: true, proposalId: saved.id, status: 'AWAITING_APPROVAL' };
+      return { success: true, proposalId: saved.id, opportunityId: args.opportunityId, sampleId: args.sampleId, status: 'READY', opportunityStatus: 'AWAITING_APPROVAL' };
     }
     case 'supervisor_get_capabilities': {
       return { ok: true, specialists: listDefaultSpecialists() };
