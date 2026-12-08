@@ -176,7 +176,7 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
       }
 
       let humanApproved = false;
-      if (isSensitive(action.tool, action.args)) {
+      if (isSensitive(action.tool, action.args, state.pendingObservation)) {
         const approval = await enqueueApproval({ runId: run.id, tool: action.tool, args: action.args, reasoning: action.reasoning, goal });
         event({ type: 'awaiting_approval', approvalId: approval.id, tool: action.tool });
         runs.finish(run.id, { status: 'awaiting_approval' });
@@ -230,8 +230,12 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
           state.observations.push(observation);
           if (state.observations.length > 4) state.observations.shift();
         }
-        if (action.tool === 'browser_navigate' && observation?.elements) {
-          state.pendingObservation = observation;
+        if (['browser_navigate', 'browser_snapshot'].includes(action.tool)) {
+          state.pendingObservation = observation?.elements ? observation : null;
+        } else if (['browser_click', 'browser_type', 'browser_fill', 'browser_select_option', 'browser_press', 'browser_upload_file', 'browser_drag', 'browser_evaluate'].includes(action.tool)) {
+          // Element refs are invalidated after DOM-mutating browser actions.
+          // A fresh snapshot is required before the next unapproved click.
+          state.pendingObservation = null;
         }
       } else {
         steps.finish(stepRow.id, { status: 'failed', errorMessage: execResult.error });

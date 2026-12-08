@@ -551,22 +551,46 @@ export function getProvider() {
 }
 
 const SENSITIVE_TOOLS = new Set([
-  'browser_type',
-  'browser_fill',
-  'browser_press',
   'browser_upload_file',
   'request_human_approval',
   'supervisor_execute_objective',
 ]);
+const HIGH_IMPACT_ACTION = /\\b(?:send|submit|publish|post|share|buy|purchase|checkout|pay|payment|transfer|delete|remove|cancel|confirm|book|reserve|place order|invite|approve|merge|deploy)\\b/i;
+const HIGH_IMPACT_PAGE = /\\b(?:checkout|payment|billing|bank transfer|money transfer|delete account|cancel subscription)\\b/i;
+const PAGE_MUTATION = /\\bfetch\\s*\\(|\\bXMLHttpRequest\\b|\\bsendBeacon\\s*\\(|\\.click\\s*\\(|\\.submit\\s*\\(|\\.requestSubmit\\s*\\(|dispatchEvent\\s*\\(/i;
 
-export function isSensitive(tool, args = {}) {
+export function isSensitive(tool, args = {}, observation = null) {
   if (tool === 'supervisor_execute_objective') return true;
   if (!config.agent?.humanApprovalRequired) return false;
-  if (tool === 'request_human_approval') return true;
+  if (SENSITIVE_TOOLS.has(tool)) return true;
+
   if (tool === 'browser_type' || tool === 'browser_fill') {
-    const text = String(args?.text || args?.value || '').toLowerCase();
-    if (/password|credit.?card|ssn|cvv|card.?number/.test(text)) return true;
+    const text = String(args?.text || args?.value || '');
+    if (/password|credit.?card|ssn|cvv|card.?number/i.test(text)) return true;
   }
-  if (tool === 'browser_upload_file' && (args?.paths || []).length > 0) return true;
+
+  const elements = Array.isArray(observation?.elements) ? observation.elements : [];
+  const target = String(args?.target || '').trim();
+  const selected = elements.find((element) => element?.ref === target);
+  const targetText = [target, selected?.name, selected?.role, selected?.type].filter(Boolean).join(' ');
+  const pageText = [observation?.url, observation?.title].filter(Boolean).join(' ');
+
+  if (tool === 'browser_click') {
+    // A blind click cannot be classified safely; require a fresh snapshot first
+    // or an explicit human approval.
+    if (!observation) return true;
+    return HIGH_IMPACT_ACTION.test(targetText) || HIGH_IMPACT_PAGE.test(pageText);
+  }
+
+  if (tool === 'browser_press' && /^(Enter|NumpadEnter|Space)$/i.test(String(args?.key || ''))) {
+    return !observation
+      || HIGH_IMPACT_PAGE.test(pageText)
+      || elements.some((element) => HIGH_IMPACT_ACTION.test([element?.name, element?.role, element?.type].filter(Boolean).join(' ')));
+  }
+
+  if (tool === 'browser_evaluate') {
+    return PAGE_MUTATION.test(String(args?.fn || ''));
+  }
+
   return false;
 }

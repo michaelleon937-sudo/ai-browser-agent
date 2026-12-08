@@ -2,12 +2,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { isKnownTool, ACTION_TOOLS, isSensitive, getProvider } from '../../agent/ai/index.js';
 import { resolveLikelyClickTarget } from '../../agent/ai/cloudflare.js';
+import { config } from '../../config/index.js';
 
 describe('agent/ai', () => {
   const originalEnv = { ...process.env };
+  const originalApproval = config.agent.humanApprovalRequired;
 
   afterEach(() => {
     process.env = { ...originalEnv };
+    config.agent.humanApprovalRequired = originalApproval;
   });
 
   it('exposes model-driven objective planning in Cloudflare and OpenAI-compatible providers', async () => {
@@ -118,4 +121,42 @@ describe('agent/ai', () => {
     expect(isSensitive('generate_proposal', { opportunityId: 'x', sampleId: 'y' })).toBe(false);
     expect(isSensitive('save_proposal', { opportunityId: 'x', sampleId: 'y', pitch: 'z' })).toBe(false);
   });
+  it('requires approval for high-impact clicks identified by the current browser snapshot', () => {
+    config.agent.humanApprovalRequired = true;
+    const observation = { url: 'https://example.com/messages', title: 'Inbox', elements: [
+      { ref: 'e1', tag: 'button', role: 'button', name: 'Send message' },
+      { ref: 'e2', tag: 'button', role: 'button', name: 'View details' },
+    ] };
+    expect(isSensitive('browser_click', { target: 'e1' }, observation)).toBe(true);
+    expect(isSensitive('browser_click', { target: 'e2' }, observation)).toBe(false);
+  });
+
+  it('requires approval for blind clicks and submit-like selectors', () => {
+    config.agent.humanApprovalRequired = true;
+    expect(isSensitive('browser_click', { target: 'e9' })).toBe(true);
+    expect(isSensitive('browser_click', { target: 'button[type=submit]' }, { elements: [] })).toBe(true);
+  });
+
+  it('requires approval before Enter/Space can activate high-impact page actions', () => {
+    config.agent.humanApprovalRequired = true;
+    const observation = { url: 'https://example.com/account', title: 'Account', elements: [
+      { ref: 'e4', tag: 'button', role: 'button', name: 'Delete account' },
+    ] };
+    expect(isSensitive('browser_press', { key: 'Enter' }, observation)).toBe(true);
+    expect(isSensitive('browser_press', { key: 'Tab' }, observation)).toBe(false);
+  });
+
+  it('requires approval for page JavaScript that can submit forms or issue network requests', () => {
+    config.agent.humanApprovalRequired = true;
+    expect(isSensitive('browser_evaluate', { fn: "document.querySelector('form').requestSubmit()" })).toBe(true);
+    expect(isSensitive('browser_evaluate', { fn: "fetch('/api/send', { method: 'POST' })" })).toBe(true);
+    expect(isSensitive('browser_evaluate', { fn: 'document.title' })).toBe(false);
+  });
+
+  it('keeps browser action approval gates configurable while always gating supervisor objectives', () => {
+    config.agent.humanApprovalRequired = false;
+    expect(isSensitive('browser_click', { target: 'e1' })).toBe(false);
+    expect(isSensitive('supervisor_execute_objective', {})).toBe(true);
+  });
+
 });
