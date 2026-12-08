@@ -23,11 +23,11 @@ const activeRunControllers = new Map();
 
 export function cancelRun(runId) {
   const key = String(runId || '');
+  const run = runs.requestCancel(key);
+  if (!run || run.status !== 'cancelling') return { cancelled: false, reason: run ? 'run_not_active' : 'run_not_found', runId: key };
   const controller = activeRunControllers.get(key);
-  if (!controller) return { cancelled: false, reason: 'run_not_active', runId: key };
-  if (controller.signal.aborted) return { cancelled: true, alreadyRequested: true, runId: key };
-  controller.abort();
-  return { cancelled: true, runId: key };
+  if (controller && !controller.signal.aborted) controller.abort();
+  return { cancelled: true, alreadyRequested: Boolean(controller?.signal.aborted), runId: key };
 }
 
 export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: providedRunId } = {}) {
@@ -45,6 +45,10 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
   const abortController = new AbortController();
   activeRunControllers.set(runKey, abortController);
   const signal = abortController.signal;
+  const cancellationPoll = setInterval(() => {
+    try { if (runs.get(run.id)?.status === 'cancelling' && !signal.aborted) abortController.abort(); } catch {}
+  }, 250);
+  cancellationPoll.unref?.();
 
   if (task) tasks.setStatus(task.id, 'running', { lastRunAt: new Date().toISOString() });
 
@@ -278,6 +282,7 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
     event({ type: 'run_end', runId: run.id, status: 'failed', error: err.message });
     return { runId: run.id, status: 'failed', error: err.message };
   } finally {
+    clearInterval(cancellationPoll);
     activeRunControllers.delete(runKey);
     runs.bumpSteps(run.id, { total: state.steps.length, done: state.steps.length, retries: state.retriesTotal });
   }
