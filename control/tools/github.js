@@ -158,16 +158,16 @@ export async function getTestResults(args = {}) {
       run = candidates[0] || null;
     }
 
-    if (run && run.id) {
-      try {
-        const jobData = await gh('/actions/runs/' + encodeURIComponent(run.id) + '/jobs');
-        jobs = (jobData.jobs || []).map((j) => ({ id: j.id, name: j.name, status: j.status, conclusion: j.conclusion }));
-      } catch { jobs = []; }
-    }
-
     if (!waitMs || (run && run.status === 'completed') || Date.now() >= deadline) break;
     await new Promise((resolve) => setTimeout(resolve, Math.min(5000, Math.max(0, deadline - Date.now()))));
   } while (Date.now() <= deadline);
+
+  if (run && run.id) {
+    try {
+      const jobData = await gh('/actions/runs/' + encodeURIComponent(run.id) + '/jobs');
+      jobs = (jobData.jobs || []).map((j) => ({ id: j.id, name: j.name, status: j.status, conclusion: j.conclusion }));
+    } catch { jobs = []; }
+  }
 
   if (!run) {
     if (args.requireSuccess) {
