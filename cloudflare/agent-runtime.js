@@ -142,6 +142,28 @@ async function unlockTask(env, tenantId, taskId) {
   try { await stateCall(env, tenantId, taskId, { op: 'unlock', key: 'agent_lock' }); } catch { /* lock expires automatically */ }
 }
 
+async function cancellationRequested(env, tenantId, taskId) {
+  const result = await stateCall(env, tenantId, taskId, { op: 'get', key: 'agent_cancel_requested' });
+  return result?.value === true;
+}
+
+async function clearCancellationRequest(env, tenantId, taskId) {
+  await stateCall(env, tenantId, taskId, { op: 'delete', key: 'agent_cancel_requested' });
+}
+
+async function markTaskCancelled(state, env, tenantId, taskId, puppeteer) {
+  const browserSessionId = state.browserSessionId;
+  state.status = 'cancelled';
+  state.pendingApproval = null;
+  state.browserSessionId = null;
+  await writeState(env, tenantId, taskId, state);
+  await clearCancellationRequest(env, tenantId, taskId);
+  if (browserSessionId && env.BROWSER && puppeteer) {
+    try { const browser = await puppeteer.connect(env.BROWSER, browserSessionId); await browser.close(); } catch { /* expired session */ }
+  }
+  return { ok: true, status: 'cancelled', taskId, steps: state.steps || 0 };
+}
+
 async function readMemory(env, tenantId) {
   const result = await stateCall(env, tenantId, 'memory', { op: 'get', key: 'agent_memory' });
   return Array.isArray(result?.value) ? result.value : [];
@@ -348,10 +370,11 @@ async function runAgentLoop({ state, env, claims, puppeteer, helpers, maxSteps, 
   let completedSteps = 0;
   for (let step = 0; step < maxSteps; step += 1) {
     const persisted = await readState(env, claims.tenantId, state.taskId);
-    if (persisted?.status === 'cancelled' || state.status === 'cancelled') { state.status = 'cancelled'; return { ok: true, status: 'cancelled', taskId: state.taskId, steps: state.steps }; }
+    if (persisted?.status === 'cancelled' || state.status === 'cancelled' || await cancellationRequested(env, claims.tenantId, state.taskId)) return markTaskCancelled(state, env, claims.tenantId, state.taskId, puppeteer);
     let inference;
     try { inference = await env.AI.run(model, { messages: state.messages, tools, tool_choice: 'auto', max_tokens: 1024, temperature: 0.2, stream: false }); }
     catch (error) { state.status = 'failed'; state.failure = 'Workers AI inference failed'; await writeState(env, claims.tenantId, state.taskId, state); throw new ControlError(502, 'agent_inference_failed', 'Workers AI could not complete the agent step'); }
+    if (await cancellationRequested(env, claims.tenantId, state.taskId)) return markTaskCancelled(state, env, claims.tenantId, state.taskId, puppeteer);
     const message = inference?.choices?.[0]?.message || inference?.response?.choices?.[0]?.message || {};
     const calls = normalizeToolCalls(inference);
     if (!calls.length) {
@@ -363,6 +386,7 @@ async function runAgentLoop({ state, env, claims, puppeteer, helpers, maxSteps, 
     const assistantCalls = calls.slice(0, 3).map((call) => ({ id: call.id, type: 'function', function: { name: call.name, arguments: JSON.stringify(call.args) } }));
     state.messages.push({ role: 'assistant', content: typeof message.content === 'string' ? message.content : '', tool_calls: assistantCalls });
     for (const call of calls.slice(0, 3)) {
+      if (await cancellationRequested(env, claims.tenantId, state.taskId)) return markTaskCancelled(state, env, claims.tenantId, state.taskId, puppeteer);
       if (!AGENT_TOOLS.some((tool) => tool.name === call.name) || (readOnly && !READ_ONLY_TOOLS.has(call.name))) {
         state.messages.push(toolResultMessage(call, { ok: false, code: 'tool_not_enabled', error: 'This tool is not available to this agent' }));
         continue;
@@ -449,6 +473,7 @@ async function continueTask({ body, env, claims, puppeteer, helpers, requestId }
     if (!state) throw new helpers.ControlError(404, 'task_not_found', 'The task does not exist');
     if (state.operatorId !== claims.sub) throw new helpers.ControlError(403, 'task_owner_mismatch', 'Only the task owner can continue it');
     if (['completed','failed','cancelled','rejected'].includes(state.status)) throw new helpers.ControlError(409, 'task_terminal', 'This task is already in a terminal state');
+    if (await cancellationRequested(env, claims.tenantId, taskId)) return await markTaskCancelled(state, env, claims.tenantId, taskId, puppeteer);
     if (state.pendingApproval?.approved && state.pendingApproval.tool) {
       const pending = state.pendingApproval;
       const result = await executeBrowserTool({ name: pending.tool, args: pending.args || {}, env, tenantId: claims.tenantId, taskId, state, puppeteer, assertPublicHttpUrl: helpers.assertPublicHttpUrl, bytesToBase64: helpers.bytesToBase64 });
@@ -494,24 +519,33 @@ async function approveTask({ body, env, claims, helpers, requestId }) {
 
 async function cancelTask({ body, env, claims, puppeteer, helpers, requestId }) {
   const taskId = safeTaskId(body.taskId);
-  await lockTask(env, claims.tenantId, taskId, requestId);
+  let locked = false;
+  try {
+    await lockTask(env, claims.tenantId, taskId, requestId);
+    locked = true;
+  } catch (error) {
+    if (error.code !== 'task_already_running') throw error;
+    const state = await readState(env, claims.tenantId, taskId);
+    if (!state) throw new helpers.ControlError(404, 'task_not_found', 'The task does not exist');
+    if (state.operatorId !== claims.sub) throw new helpers.ControlError(403, 'task_owner_mismatch', 'Only the task owner can cancel it');
+    if (['completed','failed','cancelled','rejected'].includes(state.status)) throw new helpers.ControlError(409, 'task_terminal', 'This task is already in a terminal state');
+    await stateCall(env, claims.tenantId, taskId, { op: 'put', key: 'agent_cancel_requested', value: true, ttlSeconds: 604800 });
+    const latest = await readState(env, claims.tenantId, taskId);
+    if (latest && ['completed','failed','cancelled','rejected'].includes(latest.status)) {
+      await clearCancellationRequest(env, claims.tenantId, taskId);
+      throw new helpers.ControlError(409, 'task_terminal', 'The task reached a terminal state before cancellation was applied');
+    }
+    return { ok: true, status: 'cancellation_requested', taskId };
+  }
   try {
     const state = await readState(env, claims.tenantId, taskId);
     if (!state) throw new helpers.ControlError(404, 'task_not_found', 'The task does not exist');
     if (state.operatorId !== claims.sub) throw new helpers.ControlError(403, 'task_owner_mismatch', 'Only the task owner can cancel it');
     if (['completed','failed','rejected'].includes(state.status)) throw new helpers.ControlError(409, 'task_terminal', 'A terminal task cannot be cancelled');
     if (state.status === 'cancelled') return { ok: true, status: 'cancelled', taskId };
-    const browserSessionId = state.browserSessionId;
-    state.status = 'cancelled';
-    state.pendingApproval = null;
-    state.browserSessionId = null;
-    await writeState(env, claims.tenantId, taskId, state);
-    if (browserSessionId && env.BROWSER) {
-      try { const browser = await puppeteer.connect(env.BROWSER, browserSessionId); await browser.close(); } catch { /* expired session */ }
-    }
-    return { ok: true, status: 'cancelled', taskId };
+    return await markTaskCancelled(state, env, claims.tenantId, taskId, puppeteer);
   } finally {
-    await unlockTask(env, claims.tenantId, taskId);
+    if (locked) await unlockTask(env, claims.tenantId, taskId);
   }
 }
 
@@ -520,7 +554,7 @@ async function taskStatus({ body, env, claims, helpers }) {
   const state = await readState(env, claims.tenantId, taskId);
   if (!state) throw new helpers.ControlError(404, 'task_not_found', 'The task does not exist');
   if (state.operatorId !== claims.sub) throw new helpers.ControlError(403, 'task_owner_mismatch', 'Only the task owner can inspect it');
-  return { ok: true, taskId, status: state.status, goal: state.goal, summary: state.summary || null, failure: state.failure || null, steps: state.steps || 0, evidenceIds: state.evidenceIds || [], pendingApproval: state.pendingApproval ? { id: state.pendingApproval.id, reason: state.pendingApproval.reason, action: state.pendingApproval.action || state.pendingApproval.tool, approved: state.pendingApproval.approved } : null, specialists: state.specialists || [], events: (state.events || []).slice(-20), updatedAt: state.updatedAt };
+  return { ok: true, taskId, status: state.status, cancellationRequested: await cancellationRequested(env, claims.tenantId, taskId), goal: state.goal, summary: state.summary || null, failure: state.failure || null, steps: state.steps || 0, evidenceIds: state.evidenceIds || [], pendingApproval: state.pendingApproval ? { id: state.pendingApproval.id, reason: state.pendingApproval.reason, action: state.pendingApproval.action || state.pendingApproval.tool, approved: state.pendingApproval.approved } : null, specialists: state.specialists || [], events: (state.events || []).slice(-20), updatedAt: state.updatedAt };
 }
 
 async function handleMcp(request, env, ctx, puppeteer, helpers, claims, requestId) {
