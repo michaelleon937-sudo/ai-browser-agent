@@ -28,6 +28,7 @@ function normalizeAgent(input = {}) {
     deniedTools: Object.freeze([...(input.deniedTools || [])].map(String)),
     requiresApprovalFor: Object.freeze([...(input.requiresApprovalFor || [])].map(String)),
     maxConcurrent,
+    ephemeral: input.ephemeral === true,
     handlers: Object.freeze(handlers),
   });
 }
@@ -165,6 +166,25 @@ export function createAgentRegistry(initialAgents = []) {
       .sort((a, b) => a.tool.localeCompare(b.tool));
   }
 
+  // Create a tenant/objective-scoped registry containing only trusted static
+  // agents. Ephemeral specialists and their closures never cross run boundaries.
+  function fork() {
+    const definitions = [...agents.values()]
+      .filter((agent) => agent.ephemeral !== true)
+      .map((agent) => ({
+        id: agent.id,
+        name: agent.name,
+        description: agent.description,
+        capabilities: [...agent.capabilities],
+        allowedTools: [...agent.allowedTools],
+        deniedTools: [...agent.deniedTools],
+        requiresApprovalFor: [...agent.requiresApprovalFor],
+        maxConcurrent: agent.maxConcurrent,
+        handlers: { ...agent.handlers },
+      }));
+    return createAgentRegistry(definitions);
+  }
+
   function describe(agent) {
     return {
       id: agent.id,
@@ -175,10 +195,11 @@ export function createAgentRegistry(initialAgents = []) {
       deniedTools: [...agent.deniedTools],
       requiresApprovalFor: [...agent.requiresApprovalFor],
       maxConcurrent: agent.maxConcurrent,
+      ephemeral: agent.ephemeral === true,
       active: active.get(agent.id) || 0,
     };
   }
 
   for (const agent of initialAgents) register(agent);
-  return Object.freeze({ register, unregister, get, list, find, resolve, authorize, execute, getToolCatalog });
+  return Object.freeze({ register, unregister, get, list, find, resolve, authorize, execute, getToolCatalog, fork });
 }

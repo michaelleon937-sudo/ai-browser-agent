@@ -23,7 +23,7 @@ export async function runFederatedObjective(input = {}, options = {}) {
   try {
     return await runObjective(input, {
       ...runOptions,
-      registry,
+      registry: bridge.registry,
       specialistFactory: bridge.specialistFactory,
     });
   } finally {

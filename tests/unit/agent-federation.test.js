@@ -114,15 +114,16 @@ describe('trusted A2A federation', () => {
     expect(bridge.specialists).toHaveLength(1);
     const specialist = bridge.specialists[0];
     const tool = specialist.allowedTools[0];
-    await expect(registry.execute(specialist.id, tool, {
+    await expect(bridge.registry.execute(specialist.id, tool, {
       goal: 'Research Acme', idempotencyKey: 'tenant-a:research:10',
     }, { tenantId: 'tenant-a' })).rejects.toMatchObject({ code: 'AGENT_APPROVAL_REQUIRED' });
-    const result = await registry.execute(specialist.id, tool, {
+    const result = await bridge.registry.execute(specialist.id, tool, {
       goal: 'Research Acme', idempotencyKey: 'tenant-a:research:10',
     }, { tenantId: 'tenant-a', approved: true });
     expect(result).toMatchObject({ ok: true, remoteAgentId: 'research-peer', remoteTaskId: 'remote-approval-1', verificationRequired: true });
     expect(federation.runTask).toHaveBeenCalledWith('research-peer', expect.objectContaining({ tenantId: 'tenant-a', goal: 'Research Acme' }), expect.any(Object));
     expect(bridge.dispose().disposed).toBe(1);
+    expect(bridge.registry.get(specialist.id)).toBeNull();
     expect(registry.get(specialist.id)).toBeNull();
   });
 
@@ -134,11 +135,43 @@ describe('trusted A2A federation', () => {
     };
     const bridge = await createFederatedSpecialistFactory({ registry, federation, tenantId: 'tenant-a', requireApproval: false });
     const specialist = bridge.specialists[0];
-    await expect(registry.execute(specialist.id, specialist.allowedTools[0], {
+    await expect(bridge.registry.execute(specialist.id, specialist.allowedTools[0], {
       goal: 'Research Acme', idempotencyKey: 'tenant-a:research:11',
     }, { tenantId: 'tenant-b' })).rejects.toMatchObject({ code: 'A2A_TENANT_MISMATCH' });
     expect(federation.runTask).not.toHaveBeenCalled();
     bridge.dispose();
   });
 
+});
+
+
+it('isolates concurrent tenant registries and their remote handler closures', async () => {
+  const baseRegistry = createAgentRegistry([{
+    id: 'base_research', capabilities: ['research'], allowedTools: ['local.search'],
+    handlers: { 'local.search': async () => ({ ok: true }) },
+  }]);
+  const makeFederation = (tenant) => ({
+    discoverAll: async () => [{ id: 'research-peer', name: 'Research Peer', capabilities: ['research'] }],
+    runTask: vi.fn().mockResolvedValue({ ok: true, state: 'TASK_STATE_COMPLETED', task: { id: 'remote-' + tenant }, artifacts: [] }),
+  });
+  const federationA = makeFederation('tenant-a');
+  const federationB = makeFederation('tenant-b');
+  const [bridgeA, bridgeB] = await Promise.all([
+    createFederatedSpecialistFactory({ registry: baseRegistry, federation: federationA, tenantId: 'tenant-a', requireApproval: false }),
+    createFederatedSpecialistFactory({ registry: baseRegistry, federation: federationB, tenantId: 'tenant-b', requireApproval: false }),
+  ]);
+  const specialistA = bridgeA.specialists[0];
+  const specialistB = bridgeB.specialists[0];
+  expect(baseRegistry.get(specialistA.id)).toBeNull();
+  expect(baseRegistry.get(specialistB.id)).toBeNull();
+  expect(bridgeA.registry.get(specialistA.id)).not.toBeNull();
+  expect(bridgeA.registry.get(specialistB.id)).toBeNull();
+  expect(bridgeB.registry.get(specialistB.id)).not.toBeNull();
+  expect(bridgeB.registry.get(specialistA.id)).toBeNull();
+  await bridgeA.registry.execute(specialistA.id, specialistA.allowedTools[0], { goal: 'A task', idempotencyKey: 'tenant-a:task:001' }, { tenantId: 'tenant-a' });
+  await bridgeB.registry.execute(specialistB.id, specialistB.allowedTools[0], { goal: 'B task', idempotencyKey: 'tenant-b:task:001' }, { tenantId: 'tenant-b' });
+  expect(federationA.runTask).toHaveBeenCalledWith('research-peer', expect.objectContaining({ tenantId: 'tenant-a', goal: 'A task' }), expect.any(Object));
+  expect(federationB.runTask).toHaveBeenCalledWith('research-peer', expect.objectContaining({ tenantId: 'tenant-b', goal: 'B task' }), expect.any(Object));
+  bridgeA.dispose();
+  bridgeB.dispose();
 });

@@ -197,9 +197,10 @@ export async function createFederatedSpecialistFactory({
   peerIds,
   requireApproval = true,
 } = {}) {
-  if (!registry || typeof registry.register !== 'function' || typeof registry.getToolCatalog !== 'function') {
-    throw new TypeError('A trusted mutable agent registry is required');
+  if (!registry || typeof registry.fork !== 'function') {
+    throw new TypeError('A forkable trusted agent registry is required for tenant isolation');
   }
+  const scopedRegistry = registry.fork();
   if (!federation || typeof federation.discoverAll !== 'function' || typeof federation.runTask !== 'function') {
     throw new TypeError('A configured A2A federation client is required');
   }
@@ -213,7 +214,7 @@ export async function createFederatedSpecialistFactory({
     : await federation.discoverAll();
   if (!agents.length) throw error('No configured remote agents were discovered', 'A2A_NO_REMOTE_AGENTS', 503);
 
-  const toolCatalog = [...registry.getToolCatalog()];
+  const toolCatalog = [...scopedRegistry.getToolCatalog()];
   const specialistDefinitions = [];
   const specialistIds = new Set();
   for (const agent of agents) {
@@ -257,7 +258,7 @@ export async function createFederatedSpecialistFactory({
     }
   }
 
-  const factory = createSpecialistFactory({ registry, toolCatalog, maxTools: 1 });
+  const factory = createSpecialistFactory({ registry: scopedRegistry, toolCatalog, maxTools: 1 });
   const specialists = [];
   try {
     for (const definition of specialistDefinitions) {
@@ -277,6 +278,7 @@ export async function createFederatedSpecialistFactory({
   }
 
   return Object.freeze({
+    registry: scopedRegistry,
     specialistFactory: factory,
     specialists: Object.freeze(specialists),
     dispose: () => factory.dispose(),

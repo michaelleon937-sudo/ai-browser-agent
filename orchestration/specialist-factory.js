@@ -94,6 +94,7 @@ export function createSpecialistFactory({
       handlers,
       requiresApprovalFor: [...approvalTools],
       maxConcurrent,
+      ephemeral: true,
     });
     dynamicIds.add(profile.id);
     return { ...profile, dynamic: true, sourceTools: [...requestedTools] };

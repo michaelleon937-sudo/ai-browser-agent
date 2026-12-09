@@ -17,6 +17,7 @@ describe('trusted dynamic specialist factory', () => {
       description: 'Temporary market-analysis specialist',
     });
     expect(specialist.dynamic).toBe(true);
+    expect(registry.get(specialist.id).ephemeral).toBe(true);
     expect(specialist.capabilities).toEqual(['market_analysis']);
     expect(registry.resolve({ capability: 'market_analysis', tool: 'search.web' })).toBe(specialist.id);
     await expect(registry.execute(specialist.id, 'search.web', { query: 'market size' }))
