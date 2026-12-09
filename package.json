@@ -15,20 +15,20 @@
     "postinstall": "playwright install chromium"
   },
   "dependencies": {
-    "@modelcontextprotocol/express": "^2.0.0",
-    "@modelcontextprotocol/node": "^2.0.0",
-    "@modelcontextprotocol/server": "^2.0.0",
+    "@modelcontextprotocol/express": "^2.0.2",
+    "@modelcontextprotocol/node": "^2.1.2",
+    "@modelcontextprotocol/server": "^2.5.0",
     "better-sqlite3": "^11.3.0",
     "cron-parser": "^4.9.0",
     "express": "^4.19.2",
     "express-basic-auth": "^1.2.1",
     "nanoid": "^5.0.7",
     "node-fetch": "^3.3.2",
-    "nodemailer": "^6.9.14",
+    "nodemailer": "^10.6.5",
     "playwright": "^1.47.0"
   },
   "devDependencies": {
-    "vitest": "^2.0.5"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=20.0.0"
