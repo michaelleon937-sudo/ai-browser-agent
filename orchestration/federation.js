@@ -1,11 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createSpecialistFactory } from './specialist-factory.js';
 
 const MAX_GOAL = 8_000;
 const MAX_CARD_BYTES = 64 * 1024;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const ID_PATTERN = /^[a-z][a-z0-9_-]{1,63}$/;
-const TERMINAL = new Set(['TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED']);
+const TERMINAL = new Set(['TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED', 'TASK_STATE_INPUT_REQUIRED']);
 
 function error(message, code = 'A2A_FEDERATION_ERROR', status = 502) {
   return Object.assign(new Error(message), { code, status });
@@ -59,12 +59,14 @@ function wait(ms, signal) {
   });
 }
 
-export function createAgentFederation({ peers = [], fetchImpl = globalThis.fetch, tenantTokenProvider, defaultTimeoutMs = 8_000, now = Date.now } = {}) {
+export function createAgentFederation({ peers = [], fetchImpl = globalThis.fetch, tenantTokenProvider, defaultTimeoutMs = 8_000, now = Date.now, agentCardCacheTtlMs = 300_000 } = {}) {
   if (typeof fetchImpl !== 'function') throw new TypeError('fetch implementation required');
   if (typeof tenantTokenProvider !== 'function') throw new TypeError('tenant token provider required');
   if (!Array.isArray(peers) || peers.length > 32) throw new TypeError('At most 32 peers may be configured');
   const configured = new Map();
   const discovered = new Map();
+  const requestedCacheTtl = Number(agentCardCacheTtlMs);
+  const cacheTtlMs = Number.isFinite(requestedCacheTtl) ? Math.max(1_000, Math.min(3_600_000, requestedCacheTtl)) : 300_000;
   for (const input of peers) {
     const peer = normalizePeer(input);
     if (configured.has(peer.id)) throw error('Duplicate remote peer: ' + peer.id, 'A2A_PEER_CONFIG_INVALID', 400);
@@ -88,7 +90,8 @@ export function createAgentFederation({ peers = [], fetchImpl = globalThis.fetch
     const id = String(peerId || '').trim().toLowerCase();
     const peer = configured.get(id);
     if (!peer) throw error('Peer is not configured: ' + id, 'A2A_PEER_NOT_FOUND', 404);
-    if (!force && discovered.has(id)) return discovered.get(id);
+    const cached = discovered.get(id);
+    if (!force && cached && cached.expiresAt > now()) return cached.agent;
     const card = await request(peer, peer.cardUrl, { method: 'GET' }, { signal, maxBytes: MAX_CARD_BYTES });
     if (!card || typeof card.name !== 'string' || !Array.isArray(card.supportedInterfaces)) throw error('Invalid A2A Agent Card', 'A2A_INVALID_AGENT_CARD');
     const binding = card.supportedInterfaces.find((x) => x?.protocolBinding === 'JSONRPC' && String(x.protocolVersion) === '1.0' && typeof x.url === 'string');
@@ -102,8 +105,9 @@ export function createAgentFederation({ peers = [], fetchImpl = globalThis.fetch
     }
     const capabilities = peer.capabilities.filter((x) => advertised.has(x));
     if (!capabilities.length) throw error('Agent Card has no configured capabilities', 'A2A_CAPABILITY_MISMATCH', 403);
-    const agent = Object.freeze({ id, name: card.name.slice(0, 120), description: String(card.description || '').slice(0, 500), version: String(card.version || '').slice(0, 40), endpoint: endpoint.toString(), capabilities, discoveredAt: new Date(now()).toISOString() });
-    discovered.set(id, agent);
+    const discoveredAtMs = now();
+    const agent = Object.freeze({ id, name: card.name.slice(0, 120), description: String(card.description || '').slice(0, 500), version: String(card.version || '').slice(0, 40), endpoint: endpoint.toString(), capabilities, discoveredAt: new Date(discoveredAtMs).toISOString() });
+    discovered.set(id, { agent, expiresAt: discoveredAtMs + cacheTtlMs });
     return agent;
   }
 
@@ -162,24 +166,42 @@ export function createAgentFederation({ peers = [], fetchImpl = globalThis.fetch
     const taskId = String(task?.id || '');
     if (!taskId) throw error('Remote peer returned no task id', 'A2A_INVALID_RESPONSE');
     const maxWaitMs = Math.max(1_000, Math.min(600_000, Number(options.maxWaitMs) || 120_000));
-    const pollMs = Math.max(0, Math.min(15_000, Number(options.pollIntervalMs) || 1_500));
+    const requestedPollMs = options.pollIntervalMs == null ? 1_500 : Number(options.pollIntervalMs);
+    const pollMs = Number.isFinite(requestedPollMs) ? Math.max(0, Math.min(15_000, requestedPollMs)) : 1_500;
     const deadline = now() + maxWaitMs;
+    const cancellationKey = (suffix) => 'a2a_cancel_' + createHash('sha256').update(String(input.idempotencyKey) + ':' + suffix).digest('hex').slice(0, 48);
+    const bestEffortCancel = (suffix) => cancelTask(peerId, { tenantId: input.tenantId, taskId, idempotencyKey: cancellationKey(suffix) }).catch(() => null);
     while (!TERMINAL.has(String(task?.status?.state || '').toUpperCase())) {
       if (options.signal?.aborted) {
-        try { await cancelTask(peerId, { tenantId: input.tenantId, taskId, idempotencyKey: String(input.idempotencyKey) + ':cancel' }); } catch { /* best effort */ }
+        await bestEffortCancel('aborted');
         throw options.signal.reason || error('Federated task cancelled', 'A2A_REMOTE_CANCELLED', 499);
       }
-      if (now() >= deadline) throw error('Remote task exceeded its execution deadline', 'A2A_REMOTE_TASK_TIMEOUT', 504);
-      await wait(Math.min(pollMs, Math.max(0, deadline - now())), options.signal);
-      task = await getTask(peerId, { tenantId: input.tenantId, taskId, signal: options.signal });
+      if (now() >= deadline) {
+        await bestEffortCancel('timeout');
+        throw error('Remote task exceeded its execution deadline; cancellation was requested', 'A2A_REMOTE_TASK_TIMEOUT', 504);
+      }
+      try {
+        await wait(Math.min(pollMs, Math.max(0, deadline - now())), options.signal);
+      } catch (cause) {
+        await bestEffortCancel('aborted');
+        throw options.signal?.reason || cause;
+      }
+      try {
+        task = await getTask(peerId, { tenantId: input.tenantId, taskId, signal: options.signal });
+      } catch (cause) {
+        await bestEffortCancel(options.signal?.aborted ? 'aborted' : 'poll-error');
+        if (options.signal?.aborted) throw options.signal.reason || error('Federated task cancelled', 'A2A_REMOTE_CANCELLED', 499);
+        throw cause;
+      }
     }
     const state = String(task?.status?.state || '').toUpperCase();
-    return { ok: state === 'TASK_STATE_COMPLETED', peerId: String(peerId), task, state, artifacts: Array.isArray(task?.artifacts) ? task.artifacts : [] };
+    return { ok: state === 'TASK_STATE_COMPLETED', requiresHumanInput: state === 'TASK_STATE_INPUT_REQUIRED', peerId: String(peerId), task, state, artifacts: Array.isArray(task?.artifacts) ? task.artifacts : [] };
   }
 
   function listPeers() {
     return [...configured.values()].map((peer) => {
-      const agent = discovered.get(peer.id);
+      const cached = discovered.get(peer.id);
+      const agent = cached && cached.expiresAt > now() ? cached.agent : null;
       return { id: peer.id, configuredCapabilities: [...peer.capabilities], discovered: Boolean(agent), agent: agent ? { ...agent, capabilities: [...agent.capabilities] } : null };
     });
   }
@@ -227,15 +249,22 @@ export async function createFederatedSpecialistFactory({
       }
       specialistIds.add(id);
       const handler = async (args = {}, context = {}) => {
-        const contextTenant = context.tenantId == null ? trustedTenantId : String(context.tenantId);
+        const contextTenant = context.tenantId == null ? '' : String(context.tenantId);
         if (contextTenant !== trustedTenantId) {
           throw error('Remote specialist tenant context mismatch', 'A2A_TENANT_MISMATCH', 403);
         }
+        const stepId = typeof context.stepId === 'string' ? context.stepId.trim() : '';
+        const planId = typeof context.planId === 'string' && context.planId.trim() ? context.planId.trim() : 'unplanned';
+        const suppliedIdempotencyKey = typeof args.idempotencyKey === 'string' ? args.idempotencyKey.trim() : '';
+        const idempotencyKey = stepId
+          ? 'a2a_' + createHash('sha256').update([trustedTenantId, planId, stepId, agent.id, capability].join('\0')).digest('hex').slice(0, 48)
+          : suppliedIdempotencyKey;
+        if (!idempotencyKey) throw error('A trusted objective step ID or explicit idempotency key is required', 'A2A_IDEMPOTENCY_REQUIRED', 400);
         const result = await federation.runTask(agent.id, {
           tenantId: trustedTenantId,
           goal: args.goal,
           contextId: args.contextId,
-          idempotencyKey: args.idempotencyKey,
+          idempotencyKey,
           name: args.name || (agent.name + ' delegated task'),
         }, { signal: context.signal, maxWaitMs: args.maxWaitMs });
         return {
@@ -244,6 +273,7 @@ export async function createFederatedSpecialistFactory({
           remoteAgentId: agent.id,
           remoteTaskId: result.task?.id || result.task?.taskId || null,
           remoteState: result.state,
+          requiresHumanInput: result.requiresHumanInput === true,
           artifacts: result.artifacts,
           verificationRequired: true,
         };
@@ -254,7 +284,7 @@ export async function createFederatedSpecialistFactory({
         capability,
         tool,
         name: agent.name + ' — ' + capability,
-        description: 'Tenant-scoped remote A2A specialist. Remote artifacts require local QA.',
+        description: 'Provide a goal for this tenant-scoped remote A2A specialist. The orchestrator derives a stable idempotency key from the objective step; remote artifacts require local QA.',
       });
     }
   }

@@ -573,6 +573,9 @@ async function runObjectiveInternal(input = {}, options = {}) {
       const result = await stepRegistry.execute(agentId, step.tool, args, {
         objective: plan.objective,
         planId: plan.planId,
+        tenantId: input.tenantId || options.tenantId || null,
+        taskId: input.taskId || null,
+        stepId: step.id,
         dependencies: context.dependencies,
         attempt: context.attempt,
         signal: context.signal,

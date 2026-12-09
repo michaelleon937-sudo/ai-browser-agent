@@ -13,15 +13,19 @@ export async function runFederatedObjective(input = {}, options = {}) {
     ...runOptions
   } = options;
   if (!federation) throw new TypeError('A configured federation client is required');
+  const trustedTenantId = String(tenantId || '').trim();
+  if (!trustedTenantId) throw new TypeError('A trusted tenantId is required for federated objectives');
+  if (input.tenantId != null && String(input.tenantId) !== trustedTenantId) throw new Error('Federated objective tenant does not match the trusted tenant context');
+  const scopedInput = { ...input, tenantId: trustedTenantId };
   const bridge = await createFederatedSpecialistFactory({
     registry,
     federation,
-    tenantId,
+    tenantId: trustedTenantId,
     peerIds,
     requireApproval: requireRemoteApproval,
   });
   try {
-    return await runObjective(input, {
+    return await runObjective(scopedInput, {
       ...runOptions,
       registry: bridge.registry,
       specialistFactory: bridge.specialistFactory,
