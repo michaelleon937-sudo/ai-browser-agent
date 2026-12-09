@@ -37,6 +37,41 @@ function headerValue(headers, name) {
   return Array.isArray(value) ? value[0] || null : value || null;
 }
 
+function isValidTenantId(value) {
+  return typeof value === "string"
+    && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(value)
+    && value.toLowerCase() !== "legacy";
+}
+
+function parseCloudMailinTenantRoutes(value) {
+  if (typeof value !== "string" || !value.trim()) return {};
+  try {
+    const parsed = JSON.parse(value);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const routes = {};
+    for (const [address, tenantId] of Object.entries(parsed)) {
+      const recipient = String(address || "").trim().toLowerCase();
+      const tenant = String(tenantId || "").trim();
+      if (/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(recipient) && isValidTenantId(tenant)) {
+        routes[recipient] = tenant;
+      }
+    }
+    return routes;
+  } catch {
+    return {};
+  }
+}
+
+export function resolveCloudMailinTenantScope(message, env = {}) {
+  const recipient = String(message?.recipient || "").trim().toLowerCase();
+  const tenantId = parseCloudMailinTenantRoutes(env.CLOUDMAILIN_TENANT_ROUTES)[recipient];
+  if (tenantId) return { ok: true, tenantId, bindingState: "TENANT_MAPPED" };
+  if (bool(env.TENANT_WEBHOOK_ROUTING_REQUIRED, true)) {
+    return { ok: false, status: 503, bindingState: "UNBOUND" };
+  }
+  return { ok: true, tenantId: "legacy", bindingState: "LEGACY_ONLY" };
+}
+
 function stripHtml(value) {
   return String(value || "")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
@@ -63,14 +98,27 @@ export function normalizeCloudMailinMessage(payload) {
   const senderMatch = senderRaw.match(/^(.*?)\s*<([^<>]+)>$/);
   const sender = (senderMatch ? senderMatch[2] : senderRaw).trim();
   const senderName = senderMatch ? senderMatch[1].replace(/^["']|["']$/g, "").trim().slice(0, 160) : "";
-  const recipient = String(envelope.to || (Array.isArray(envelope.recipients) ? envelope.recipients[0] : envelope.recipients) || headerValue(headers, "to") || "").trim();
+  const recipientSource = envelope.recipients ?? envelope.to ?? headerValue(headers, "to");
+  const recipientCandidates = Array.isArray(recipientSource) ? recipientSource : [recipientSource];
+  const recipients = recipientCandidates
+    .flatMap((candidate) => String(candidate || "").split(","))
+    .map((candidate) => {
+      const match = candidate.match(/<([^<>]+)>/);
+      return (match ? match[1] : candidate).trim().toLowerCase();
+    })
+    .filter(Boolean);
+  const uniqueRecipients = [...new Set(recipients)];
+  if (uniqueRecipients.length !== 1) {
+    throw Object.assign(new Error("exactly one recipient is required for tenant routing"), { status: 400 });
+  }
+  const recipient = uniqueRecipients[0];
   const externalMessageId = String(headerValue(headers, "message_id") || headerValue(headers, "message-id") || "").trim();
   const subject = String(headerValue(headers, "subject") || "").trim().slice(0, 500);
   const plain = typeof payload.plain === "string" ? payload.plain : "";
   const html = typeof payload.html === "string" ? payload.html : "";
   const body = (plain || payload.reply_plain || stripHtml(html)).trim().slice(0, 12000);
   if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(sender)) throw Object.assign(new Error("sender email address is invalid"), { status: 400 });
-  if (!recipient) throw Object.assign(new Error("recipient is required"), { status: 400 });
+  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(recipient)) throw Object.assign(new Error("recipient email address is invalid"), { status: 400 });
   if (!externalMessageId) throw Object.assign(new Error("message_id is required"), { status: 400 });
   if (!body && !subject) throw Object.assign(new Error("message content is required"), { status: 400 });
   return {
@@ -144,7 +192,7 @@ async function callCloudflareAiDraft(message, history, env) {
     subject: String(message.subject || "").slice(0, 180),
     body: String(message.body || "").slice(0, 12000),
     history: (Array.isArray(history) ? history : [])
-      .filter((item) => item.id !== message.externalMessageId)
+      .filter((item) => item.externalMessageId !== message.externalMessageId && item.id !== message.id && item.id !== message.externalMessageId)
       .slice(-12)
       .map((item) => ({ direction: item.direction, subject: item.subject, body: String(item.body || "").slice(0, 3000) })),
   };
@@ -215,7 +263,7 @@ export async function callNexoraAssistant(message, history, env) {
           customerName: message.senderName || "",
           subject: message.subject,
           message: message.body,
-          conversationHistory: (Array.isArray(history) ? history : []).filter((item) => item.id !== message.externalMessageId).slice(-20).map((item) => ({
+          conversationHistory: (Array.isArray(history) ? history : []).filter((item) => item.externalMessageId !== message.externalMessageId && item.id !== message.id && item.id !== message.externalMessageId).slice(-20).map((item) => ({
             direction: item.direction,
             subject: item.subject,
             body: item.body,
@@ -297,10 +345,17 @@ async function handleInbound(request, env, ctx) {
   try { normalized = normalizeCloudMailinMessage(payload); } catch (error) {
     return emailJson({ ok: false, error: error.message || "invalid_email" }, error.status || 400);
   }
-  const conversationId = await sha256(normalized.sender.toLowerCase());
+  const tenantScope = resolveCloudMailinTenantScope(normalized, env);
+  if (!tenantScope.ok) {
+    return emailJson({ ok: false, error: "tenant_routing_not_configured", bindingState: tenantScope.bindingState }, tenantScope.status || 503);
+  }
+  const tenantId = tenantScope.tenantId;
+  const conversationId = await sha256(tenantId + "|" + normalized.sender.toLowerCase());
   const message = {
     ...normalized,
-    id: normalized.externalMessageId,
+    id: tenantId + ":" + normalized.externalMessageId,
+    tenantId,
+    tenantBindingState: tenantScope.bindingState,
     conversationId,
     direction: "inbound",
     status: "RECEIVED",
@@ -343,7 +398,8 @@ async function handleInbound(request, env, ctx) {
     reply: assistant.reply,
   });
   const delivery = {
-    idempotencyKey: "nexora-email:" + await sha256(normalized.externalMessageId + "|" + normalized.sender.toLowerCase()),
+    idempotencyKey: "nexora-email:" + await sha256(tenantId + "|" + normalized.externalMessageId + "|" + normalized.sender.toLowerCase()),
+    tenantId,
     recipient: normalized.sender,
     subject: /^re:\s/i.test(normalized.subject) ? normalized.subject : "Re: " + (normalized.subject || "Your message to Nexora"),
     body: assistant.reply || "",
@@ -353,7 +409,7 @@ async function handleInbound(request, env, ctx) {
     messageId: normalized.externalMessageId,
     status: policy.requiresHumanReview ? "NEEDS_HUMAN_REVIEW" : "DRAFT_READY",
     createdAt: new Date().toISOString(),
-    clientMessageId: "<" + await sha256("nexora-email:" + normalized.externalMessageId + "|" + normalized.sender.toLowerCase()) + "@mail.nexora.local>",
+    clientMessageId: "<" + await sha256(delivery.idempotencyKey) + "@mail.nexora.local>",
     extractedRequirements: assistant.extractedRequirements || {},
     missingFields: assistant.missingFields || [],
     summary: assistant.summary || "",
@@ -391,7 +447,8 @@ async function handleInbound(request, env, ctx) {
   if (policy.requiresHumanReview) {
     ctx.waitUntil(storeCall(env, "escalate", {
       escalation: {
-        id: normalized.externalMessageId,
+        id: message.id,
+        tenantId,
         conversationId,
         customerEmail: normalized.sender,
         subject: normalized.subject,
@@ -439,12 +496,14 @@ async function handleNexoraNotification(request, env) {
   const eventId = String(payload.eventId || "").trim();
   const eventType = String(payload.eventType || "").trim().toLowerCase();
   const sourceRecordId = String(payload.sourceRecordId || "").trim();
+  const tenantId = String(payload.tenantId || "").trim();
   const recipient = String(payload.recipient || "").trim().toLowerCase();
   const subject = String(payload.subject || "").trim();
   const body = String(payload.body || "").trim();
   if (!eventId || eventId.length > 160 || !sourceRecordId || sourceRecordId.length > 128) {
     return emailJson({ ok: false, error: "event_and_source_record_required" }, 400);
   }
+  if (!isValidTenantId(tenantId)) return emailJson({ ok: false, error: "tenant_id_required" }, 400);
   if (!NOTIFICATION_TYPES.has(eventType)) return emailJson({ ok: false, error: "unsupported_notification_type" }, 400);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient) || recipient.length > 254) {
     return emailJson({ ok: false, error: "invalid_recipient" }, 400);
@@ -458,11 +517,12 @@ async function handleNexoraNotification(request, env) {
     return emailJson({ ok: false, error: "human_approval_required" }, 409);
   }
 
-  const idempotencyKey = "nexora-notification:" + await sha256(eventId + "|" + recipient);
-  const conversationId = await sha256(recipient);
+  const idempotencyKey = "nexora-notification:" + await sha256(tenantId + "|" + eventId + "|" + recipient);
+  const conversationId = await sha256(tenantId + "|" + recipient);
   const delivery = {
     idempotencyKey,
-    id: eventId,
+    tenantId,
+    id: tenantId + ":" + eventId,
     messageId: eventId,
     conversationId,
     recipient,
@@ -664,6 +724,9 @@ export function installEmailRuntime(ReplayGuard, worker) {
         service: "ai-browser-agent-email",
         runtime: "cloudflare-workers",
         inboundAuthConfigured: Boolean(env.CLOUDMAILIN_WEBHOOK_AUTH_SECRET),
+        tenantRoutingRequired: bool(env.TENANT_WEBHOOK_ROUTING_REQUIRED, true),
+        tenantRoutingConfigured: Object.keys(parseCloudMailinTenantRoutes(env.CLOUDMAILIN_TENANT_ROUTES)).length > 0,
+        tenantRoutingMode: Object.keys(parseCloudMailinTenantRoutes(env.CLOUDMAILIN_TENANT_ROUTES)).length > 0 ? "mapped" : (bool(env.TENANT_WEBHOOK_ROUTING_REQUIRED, true) ? "fail_closed" : "legacy_only"),
         outboundConfigured: Boolean(env.CLOUDMAILIN_OUTBOUND_ACCOUNT_ID && env.CLOUDMAILIN_OUTBOUND_API_TOKEN && env.CLOUDMAILIN_OUTBOUND_FROM),
         outboundTestMode: bool(env.CLOUDMAILIN_OUTBOUND_TEST_MODE, true),
         notificationsEnabled: bool(env.EMAIL_NOTIFICATIONS_ENABLED, false),
