@@ -217,10 +217,11 @@ export async function createFederatedSpecialistFactory({
   const toolCatalog = [...scopedRegistry.getToolCatalog()];
   const specialistDefinitions = [];
   const specialistIds = new Set();
+  const instanceId = randomUUID().replace(/-/g, '').slice(0, 12);
   for (const agent of agents) {
     for (const capability of agent.capabilities || []) {
-      const tool = 'a2a.remote.' + agent.id + '.' + capability;
-      const id = ('remote_' + agent.id + '_' + capability).slice(0, 64);
+      const tool = 'a2a.remote.' + instanceId + '.' + agent.id.slice(0, 32) + '.' + capability.slice(0, 32);
+      const id = ('remote_' + instanceId + '_' + agent.id.slice(0, 24) + '_' + capability.slice(0, 16)).slice(0, 64);
       if (specialistIds.has(id) || toolCatalog.some((entry) => entry.tool === tool)) {
         throw error('Remote specialist identifier collides with an existing tool or specialist', 'A2A_SPECIALIST_COLLISION', 409);
       }
