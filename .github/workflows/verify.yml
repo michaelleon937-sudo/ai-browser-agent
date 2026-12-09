@@ -57,7 +57,9 @@ jobs:
 
       - name: Apply available dependency security fixes
         if: ${{ inputs.apply_dependency_fixes }}
-        run: npm audit fix --force
+        run: |
+          npm audit fix --force || true
+          npm audit fix
 
       - name: Audit dependency vulnerabilities (read-only)
         continue-on-error: true
