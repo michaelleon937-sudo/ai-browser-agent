@@ -119,8 +119,9 @@ export function createAgentFederation({ peers = [], fetchImpl = globalThis.fetch
   async function rpc(peerId, method, params, { tenantId, idempotencyKey, signal, timeoutMs } = {}) {
     const peer = configured.get(String(peerId || '').trim().toLowerCase());
     if (!peer) throw error('Peer is not configured', 'A2A_PEER_NOT_FOUND', 404);
-    const agent = await discoverPeer(peer.id, { signal });
+    // Validate tenant identity and obtain scoped credentials before any network request.
     const headers = await authHeaders(peer, tenantId);
+    const agent = await discoverPeer(peer.id, { signal });
     if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
     const requestId = randomUUID();
     const payload = await request(peer, agent.endpoint, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params }) }, { signal, timeoutMs });
