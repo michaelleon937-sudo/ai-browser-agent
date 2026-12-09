@@ -42,7 +42,7 @@ function fakeBrowser() {
     async goto(url) { this.currentUrl = url; return { status: () => 200 }; },
     url() { return this.currentUrl; }, async title() { return 'Example Domain'; },
     async waitForTimeout() {}, async waitForSelector() {},
-    async $eval() { return { tag: 'button', type: 'submit', text: 'Send', ariaLabel: 'Send', title: '', name: 'send', href: '' }; },
+    async $eval(selector) { return selector === '#menu' ? { tag: 'button', type: 'button', text: 'Open menu', ariaLabel: 'Open menu', title: '', name: 'menu', href: '' } : { tag: 'button', type: 'submit', text: 'Send', ariaLabel: 'Send', title: '', name: 'send', href: '' }; },
     async click() { this.clickCount += 1; },
     async type() {}, async select() {}, async screenshot() { return new Uint8Array([1, 2, 3]); },
     keyboard: { async press() {} }, async close() {},
@@ -113,6 +113,19 @@ describe('Cloudflare agent runtime', () => {
     expect(aiRun).toHaveBeenCalledTimes(2);
   });
 
+  it('pauses on an innocuous-looking page control because click handlers are untrusted', async () => {
+    const browser = fakeBrowser();
+    const aiRun = vi.fn(async (_model, { messages }) => {
+      if (!messages.some((message) => message.role === 'tool')) return { choices: [{ message: { tool_calls: [{ id: 'nav-menu', type: 'function', function: { name: 'browser_navigate', arguments: JSON.stringify({ url: 'https://example.com' }) } }] } }] };
+      return { choices: [{ message: { tool_calls: [{ id: 'click-menu', type: 'function', function: { name: 'browser_click', arguments: JSON.stringify({ target: '#menu' }) } }] } }] };
+    });
+    const { env } = fakeEnv(aiRun);
+    const response = await handleAgentRequest(request('/api/agent/v1/run', { goal: 'Inspect the page without taking unapproved actions', taskId: 'menu-approval-1', allowedDomains: ['example.com'] }), env, {}, browser.puppeteer, helpers());
+    const result = await response.json();
+    expect(result.status).toBe('awaiting_approval');
+    expect(browser.page.clickCount).toBe(0);
+  });
+
   it('pauses on a submit action and executes it only after explicit approval', async () => {
     const browser = fakeBrowser();
     const aiRun = vi.fn(async (_model, { messages }) => {
@@ -121,12 +134,20 @@ describe('Cloudflare agent runtime', () => {
       const evidence = messages.filter((message) => message.role === 'system').map((message) => message.content).join('\n').match(/Evidence event: ([0-9a-f-]{36})/i)?.[1];
       return { choices: [{ message: { tool_calls: [{ id: 'done-2', type: 'function', function: { name: 'task_complete', arguments: JSON.stringify({ summary: 'Approved action executed and verified', evidenceIds: [evidence] }) } }] } }] };
     });
-    const { env } = fakeEnv(aiRun);
+    const { env, stores } = fakeEnv(aiRun);
     const h = helpers();
     const start = await handleAgentRequest(request('/api/agent/v1/run', { goal: 'Inspect the page and submit only after approval', taskId: 'approval-1', allowedDomains: ['example.com'] }), env, {}, browser.puppeteer, h);
     const pending = await start.json();
     expect(pending.status).toBe('awaiting_approval');
     expect(browser.page.clickCount).toBe(0);
+    const taskStore = stores.get('agent-state:tenant-a:approval-1');
+    taskStore.set('agent_lock', { expiresAt: Date.now() + 120000 });
+    const blockedApproval = await handleAgentRequest(request('/api/agent/v1/approve', { taskId: 'approval-1', approvalId: pending.approvalId, approved: true }), env, {}, browser.puppeteer, h);
+    expect(blockedApproval.status).toBe(409);
+    const blockedCancellation = await handleAgentRequest(request('/api/agent/v1/cancel', { taskId: 'approval-1' }), env, {}, browser.puppeteer, h);
+    expect(blockedCancellation.status).toBe(409);
+    expect(taskStore.get('agent_state').status).toBe('awaiting_approval');
+    taskStore.delete('agent_lock');
     const approved = await handleAgentRequest(request('/api/agent/v1/approve', { taskId: 'approval-1', approvalId: pending.approvalId, approved: true }), env, {}, browser.puppeteer, h);
     expect((await approved.json()).status).toBe('approved');
     const continued = await handleAgentRequest(request('/api/agent/v1/continue', { taskId: 'approval-1', maxSteps: 4 }), env, {}, browser.puppeteer, h);
