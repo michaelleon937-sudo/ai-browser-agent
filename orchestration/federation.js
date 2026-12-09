@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createSpecialistFactory } from './specialist-factory.js';
 
 const MAX_GOAL = 8_000;
 const MAX_CARD_BYTES = 64 * 1024;
@@ -184,4 +185,100 @@ export function createAgentFederation({ peers = [], fetchImpl = globalThis.fetch
   }
 
   return Object.freeze({ discoverPeer, discoverAll: (options = {}) => Promise.all([...configured.keys()].map((id) => discoverPeer(id, options))), listPeers, sendTask, getTask, cancelTask, runTask });
+}
+
+
+// Compose remote A2A peers into the same trusted specialist registry used by
+// runObjective. Delegation is approval-gated by default and never imports code.
+export async function createFederatedSpecialistFactory({
+  registry,
+  federation,
+  tenantId,
+  peerIds,
+  requireApproval = true,
+} = {}) {
+  if (!registry || typeof registry.register !== 'function' || typeof registry.getToolCatalog !== 'function') {
+    throw new TypeError('A trusted mutable agent registry is required');
+  }
+  if (!federation || typeof federation.discoverAll !== 'function' || typeof federation.runTask !== 'function') {
+    throw new TypeError('A configured A2A federation client is required');
+  }
+  const trustedTenantId = String(tenantId || '').trim();
+  if (!trustedTenantId || trustedTenantId.length > 128) {
+    throw error('Trusted tenantId is required to compose remote specialists', 'A2A_TENANT_REQUIRED', 400);
+  }
+
+  const agents = peerIds?.length
+    ? await Promise.all(peerIds.map((id) => federation.discoverPeer(id)))
+    : await federation.discoverAll();
+  if (!agents.length) throw error('No configured remote agents were discovered', 'A2A_NO_REMOTE_AGENTS', 503);
+
+  const toolCatalog = [...registry.getToolCatalog()];
+  const specialistDefinitions = [];
+  const specialistIds = new Set();
+  for (const agent of agents) {
+    for (const capability of agent.capabilities || []) {
+      const tool = 'a2a.remote.' + agent.id + '.' + capability;
+      const id = ('remote_' + agent.id + '_' + capability).slice(0, 64);
+      if (specialistIds.has(id) || toolCatalog.some((entry) => entry.tool === tool)) {
+        throw error('Remote specialist identifier collides with an existing tool or specialist', 'A2A_SPECIALIST_COLLISION', 409);
+      }
+      specialistIds.add(id);
+      const handler = async (args = {}, context = {}) => {
+        const contextTenant = context.tenantId == null ? trustedTenantId : String(context.tenantId);
+        if (contextTenant !== trustedTenantId) {
+          throw error('Remote specialist tenant context mismatch', 'A2A_TENANT_MISMATCH', 403);
+        }
+        const result = await federation.runTask(agent.id, {
+          tenantId: trustedTenantId,
+          goal: args.goal,
+          contextId: args.contextId,
+          idempotencyKey: args.idempotencyKey,
+          name: args.name || (agent.name + ' delegated task'),
+        }, { signal: context.signal, maxWaitMs: args.maxWaitMs });
+        return {
+          ok: result.ok === true,
+          capability,
+          remoteAgentId: agent.id,
+          remoteTaskId: result.task?.id || result.task?.taskId || null,
+          remoteState: result.state,
+          artifacts: result.artifacts,
+          verificationRequired: true,
+        };
+      };
+      toolCatalog.push({ tool, handler, requiresApproval: requireApproval === true, denied: false });
+      specialistDefinitions.push({
+        id,
+        capability,
+        tool,
+        name: agent.name + ' — ' + capability,
+        description: 'Tenant-scoped remote A2A specialist. Remote artifacts require local QA.',
+      });
+    }
+  }
+
+  const factory = createSpecialistFactory({ registry, toolCatalog, maxTools: 1 });
+  const specialists = [];
+  try {
+    for (const definition of specialistDefinitions) {
+      specialists.push(factory.spawn({
+        id: definition.id,
+        capability: definition.capability,
+        tools: [definition.tool],
+        name: definition.name,
+        description: definition.description,
+        requiresApprovalFor: requireApproval ? [definition.tool] : [],
+        maxConcurrent: 1,
+      }));
+    }
+  } catch (cause) {
+    factory.dispose();
+    throw cause;
+  }
+
+  return Object.freeze({
+    specialistFactory: factory,
+    specialists: Object.freeze(specialists),
+    dispose: () => factory.dispose(),
+  });
 }
