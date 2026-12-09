@@ -225,7 +225,11 @@ it('cancels a remote task when the local wait deadline expires', async () => {
 });
 
 it('surfaces remote input-required tasks instead of polling indefinitely', async () => {
-  const fetchImpl = vi.fn().mockResolvedValueOnce(response(card)).mockResolvedValueOnce(response({ jsonrpc: '2.0', id: 1, result: { task: { id: 'remote-input', status: { state: 'TASK_STATE_INPUT_REQUIRED' } } } }));
+  const fetchImpl = vi.fn(async (_url, init = {}) => {
+    if (!init.body) return response(card);
+    const request = JSON.parse(init.body);
+    return response({ jsonrpc: '2.0', id: request.id, result: { task: { id: 'remote-input', status: { state: 'TASK_STATE_INPUT_REQUIRED' } } } });
+  });
   const federation = make(fetchImpl);
   const result = await federation.runTask('research-peer', { tenantId: 'tenant-a', goal: 'Research Acme', idempotencyKey: 'research-input' }, { pollIntervalMs: 0 });
   expect(result).toMatchObject({ ok: false, requiresHumanInput: true, state: 'TASK_STATE_INPUT_REQUIRED' });
