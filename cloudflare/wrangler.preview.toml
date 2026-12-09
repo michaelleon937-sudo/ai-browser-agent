@@ -13,6 +13,7 @@ CLOUDMAILIN_OUTBOUND_TEST_MODE = "true"
 EMAIL_AUTOREPLY_ENABLED = "false"
 EMAIL_NOTIFICATIONS_ENABLED = "false"
 AI_MODEL = "@cf/openai/gpt-oss-20b"
+NEXORA_EMAIL_ASSISTANT_URL = "https://nexora-intelligence-git-fe-5fe134-michaelleon937-sudos-projects.vercel.app/api/agent/email-assistant"
 
 [previews.vars]
 BUILD_SHA = "preview"
