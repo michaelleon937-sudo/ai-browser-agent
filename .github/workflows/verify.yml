@@ -59,6 +59,7 @@ jobs:
         if: ${{ inputs.apply_dependency_fixes }}
         run: |
           npm audit fix --force || true
+          npm install @modelcontextprotocol/node@^2.1.2 @modelcontextprotocol/server@^2.5.0 @modelcontextprotocol/express@^2.0.2
           npm audit fix
 
       - name: Audit dependency vulnerabilities (read-only)
