@@ -193,7 +193,18 @@ const api = {
       const loc = resolveTarget(page, target);
       if (doubleClick) await loc.dblclick({ button });
       else await loc.click({ button });
-      return api.getPageInfo();
+      try {
+        return await api.getPageInfo();
+      } catch (error) {
+        // A successful link click may destroy the old execution context while
+        // Chromium navigates. The click itself has already completed; report
+        // navigation as success instead of converting it into an action error.
+        const message = String(error?.message || error || '');
+        if (/execution context was destroyed|most likely because of a navigation|target closed/i.test(message)) {
+          return { ok: true, navigated: true, url: page.url() };
+        }
+        throw error;
+      }
     });
   },
 
