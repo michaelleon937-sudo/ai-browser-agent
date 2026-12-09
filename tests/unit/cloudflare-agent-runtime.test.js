@@ -126,6 +126,34 @@ describe('Cloudflare agent runtime', () => {
     expect(browser.page.clickCount).toBe(0);
   });
 
+  it('signals cancellation to an active task loop without stealing its lock', async () => {
+    const browser = fakeBrowser();
+    const aiRun = vi.fn(async (_model, { messages }) => {
+      if (!messages.some((message) => message.role === 'tool')) return { choices: [{ message: { tool_calls: [{ id: 'nav-cancel', type: 'function', function: { name: 'browser_navigate', arguments: JSON.stringify({ url: 'https://example.com' }) } }] } }] };
+      return { choices: [{ message: { tool_calls: [{ id: 'click-cancel', type: 'function', function: { name: 'browser_click', arguments: JSON.stringify({ target: '#send' }) } }] } }] };
+    });
+    const { env, stores } = fakeEnv(aiRun);
+    const h = helpers();
+    const start = await handleAgentRequest(request('/api/agent/v1/run', { goal: 'Stop safely before an unapproved click', taskId: 'cancel-active-1', allowedDomains: ['example.com'] }), env, {}, browser.puppeteer, h);
+    const pending = await start.json();
+    expect(pending.status).toBe('awaiting_approval');
+    const taskStore = stores.get('agent-state:tenant-a:cancel-active-1');
+    taskStore.set('agent_lock', { expiresAt: Date.now() + 120000 });
+
+    const cancelled = await handleAgentRequest(request('/api/agent/v1/cancel', { taskId: 'cancel-active-1' }), env, {}, browser.puppeteer, h);
+    expect((await cancelled.json()).status).toBe('cancellation_requested');
+    expect(taskStore.get('agent_cancel_requested')).toBe(true);
+    expect(browser.page.clickCount).toBe(0);
+
+    taskStore.delete('agent_lock');
+    const continued = await handleAgentRequest(request('/api/agent/v1/continue', { taskId: 'cancel-active-1' }), env, {}, browser.puppeteer, h);
+    expect((await continued.json()).status).toBe('cancelled');
+    expect(taskStore.get('agent_state').status).toBe('cancelled');
+    expect(taskStore.has('agent_cancel_requested')).toBe(false);
+    expect(browser.page.clickCount).toBe(0);
+    expect(aiRun).toHaveBeenCalledTimes(2);
+  });
+
   it('pauses on a submit action and executes it only after explicit approval', async () => {
     const browser = fakeBrowser();
     const aiRun = vi.fn(async (_model, { messages }) => {
@@ -144,8 +172,6 @@ describe('Cloudflare agent runtime', () => {
     taskStore.set('agent_lock', { expiresAt: Date.now() + 120000 });
     const blockedApproval = await handleAgentRequest(request('/api/agent/v1/approve', { taskId: 'approval-1', approvalId: pending.approvalId, approved: true }), env, {}, browser.puppeteer, h);
     expect(blockedApproval.status).toBe(409);
-    const blockedCancellation = await handleAgentRequest(request('/api/agent/v1/cancel', { taskId: 'approval-1' }), env, {}, browser.puppeteer, h);
-    expect(blockedCancellation.status).toBe(409);
     expect(taskStore.get('agent_state').status).toBe('awaiting_approval');
     taskStore.delete('agent_lock');
     const approved = await handleAgentRequest(request('/api/agent/v1/approve', { taskId: 'approval-1', approvalId: pending.approvalId, approved: true }), env, {}, browser.puppeteer, h);
