@@ -1,4 +1,5 @@
 import { installEmailRuntime } from "./email-runtime.js";
+import { handleAgentRequest, createAgentCard } from "./agent-runtime.js";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
@@ -20475,6 +20476,40 @@ var ReplayGuard = class {
     this.storage = state.storage;
   }
   async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/state") {
+      if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
+      let stateBody;
+      try { stateBody = await request.json(); } catch { return new Response("Invalid JSON", { status: 400 }); }
+      const key = stateBody?.key;
+      const op = stateBody?.op;
+      if (typeof key !== "string" || !/^[A-Za-z0-9._-]{1,80}$/.test(key)) return new Response("Invalid state key", { status: 400 });
+      if (op === "get") return json({ ok: true, value: await this.storage.get(key) ?? null });
+      if (op === "put") {
+        let serialized;
+        try { serialized = JSON.stringify(stateBody.value); } catch { return new Response("Invalid state value", { status: 400 }); }
+        if (typeof serialized !== "string" || new TextEncoder().encode(serialized).byteLength > 60000) return new Response("State value too large", { status: 413 });
+        await this.storage.put(key, stateBody.value);
+        const ttlSeconds = Number(stateBody.ttlSeconds);
+        if (Number.isInteger(ttlSeconds) && ttlSeconds >= 60 && ttlSeconds <= 2592000) await this.storage.setAlarm(Date.now() + ttlSeconds * 1000);
+        return json({ ok: true, stored: true });
+      }
+      if (op === "delete" || op === "unlock") {
+        await this.storage.delete(key);
+        return json({ ok: true, deleted: true });
+      }
+      if (op === "lock") {
+        const ttlSeconds = Number.isInteger(stateBody.ttlSeconds) ? Math.max(30, Math.min(stateBody.ttlSeconds, 300)) : 120;
+        const locked = await this.storage.transaction(async (tx) => {
+          const current = await tx.get(key);
+          if (current && current.expiresAt > Date.now()) return false;
+          await tx.put(key, { requestId: String(stateBody.requestId || "unknown").slice(0, 100), expiresAt: Date.now() + ttlSeconds * 1000 });
+          return true;
+        });
+        return json({ ok: true, locked });
+      }
+      return new Response("Unsupported state operation", { status: 400 });
+    }
     if (request.method !== "POST") return new Response("Method Not Allowed", { status: 405 });
     let body;
     try {
@@ -20726,6 +20761,9 @@ __name2(captureSentry, "captureSentry");
 var worker_default = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/.well-known/agent-card.json") {
+      return json(createAgentCard(url.origin));
+    }
     if (request.method === "GET" && (url.pathname === "/healthz" || url.pathname === "/api/control/v1/health")) {
       return json({
         ok: true,
@@ -20737,6 +20775,10 @@ var worker_default = {
         tenantSigningSecretConfigured: Boolean(env.NEXORA_AGENT_SHARED_SECRET),
         aiConfigured: Boolean(env.AI && typeof env.AI.run === "function"),
         aiModel: env.AI_MODEL || null,
+        agenticRuntimeConfigured: Boolean(env.AI && env.BROWSER && env.REPLAY_GUARD),
+        agentRuntimeVersion: "2.0.0-preview",
+        agentProtocols: ["mcp", "a2a"],
+        persistentBrowserSessions: Boolean(env.BROWSER && env.REPLAY_GUARD),
         sentryConfigured: Boolean(env.SENTRY_DSN),
         version: env.BUILD_SHA || "preview",
         timestamp: (/* @__PURE__ */ new Date()).toISOString()
@@ -20744,10 +20786,12 @@ var worker_default = {
     }
     const isControlRoute = url.pathname.startsWith(TOOL_PREFIX);
     const isAiRoute = url.pathname === AI_PREFIX;
-    if (request.method !== "POST" || !isControlRoute && !isAiRoute) {
+    const isAgentRoute = url.pathname.startsWith("/api/agent/v1/") || url.pathname === "/mcp" || url.pathname === "/a2a";
+    if (request.method !== "POST" || !isControlRoute && !isAiRoute && !isAgentRoute) {
       return json({ ok: false, error: "Not found", code: "not_found" }, 404);
     }
     try {
+      if (isAgentRoute) return await handleAgentRequest(request, env, ctx, puppeteer_cloudflare_default, { authenticateControlRequest, json, ControlError, assertPublicHttpUrl, bytesToBase64 });
       return isAiRoute ? await handleAiRequest(request, env, ctx) : await handleControlRequest(request, env, ctx);
     } catch (error) {
       const status = Number.isInteger(error?.status) ? error.status : 500;
