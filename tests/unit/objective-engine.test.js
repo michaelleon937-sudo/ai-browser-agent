@@ -62,7 +62,7 @@ it('pauses at a specialist approval gate and resumes only after explicit approva
   handlers:{'client.whatsapp_presentation':async()=>({ok:true,presentation:{id:'pres-test'}})},
  },{
   id:'revenue_specialist',capabilities:['revenue_intelligence'],allowedTools:['revenue.intelligence'],
-  handlers:{'revenue.intelligence':async()=>({ok:true})},
+  handlers:{'revenue.intelligence':async()=>({ok:true,report:{total:12}})},
  }]);
  const plan=planObjective({objective:'qualify this client and prepare a presentation',prospectId:'p-test'});
  const paused=await runObjective({plan},{registry});
@@ -85,6 +85,16 @@ describe('independent objective QA', () => {
     });
     expect(result.passed).toBe(false);
     expect(result.issues).toHaveLength(2);
+  });
+
+  it('rejects metadata-only executor wrappers as empty artifacts', async () => {
+    const { verifyObjectiveDependencies } = await import('../../orchestration/objective-engine.js');
+    const result = verifyObjectiveDependencies({
+      expectedSteps: [{ id: 'empty', tool: 'revenue.intelligence' }],
+      dependencies: { empty: { agentId: 'specialist_revenue_intelligence', ok: true } },
+    });
+    expect(result.passed).toBe(false);
+    expect(result.issues[0].problems).toContain('result is not a non-empty structured artifact');
   });
 
   it('requires website preview and a validated non-published creative artifact', async () => {
@@ -350,5 +360,35 @@ describe('dynamic objective specialist composition', () => {
 
     factory.dispose();
     expect(registry.get(dynamicId)).toBeNull();
+  });
+});
+
+
+describe('objective completion requires a passing independent quality gate', () => {
+  it('does not report COMPLETED when a successful specialist returns an empty artifact', async () => {
+    const { runObjective, buildObjectivePlanFromProposal } = await import('../../orchestration/objective-engine.js');
+    const { createAgentRegistry } = await import('../../orchestration/agent-registry.js');
+    const registry = createAgentRegistry([{
+      id: 'empty_artifact_specialist',
+      capabilities: ['revenue_intelligence'],
+      allowedTools: ['revenue.intelligence'],
+      handlers: { 'revenue.intelligence': async () => ({}) },
+    }]);
+    const plan = buildObjectivePlanFromProposal({
+      objective: 'Review revenue performance',
+      registry,
+      proposedSteps: [{
+        id: 'revenue',
+        tool: 'revenue.intelligence',
+        args: { days: 7 },
+        dependsOn: [],
+        reason: 'Produce a structured revenue artifact.',
+      }],
+    });
+    const result = await runObjective({ plan }, { registry, disableMemory: true });
+    expect(result.results.find((item) => item.tool === 'revenue.intelligence').status).toBe('success');
+    expect(result.qualityGate.status).toBe('FAILED');
+    expect(result.status).toBe('FAILED');
+    expect(result.ok).toBe(false);
   });
 });

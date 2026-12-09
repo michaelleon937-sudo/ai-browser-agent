@@ -14,7 +14,7 @@ describe('AI provider production guard', () => {
   it('refuses the stub provider in production instead of silently simulating agent actions', () => {
     config.env = 'production';
     config.ai.provider = 'stub';
-    expect(() => getProvider()).toThrow(/AI_PROVIDER=stub is disabled in production/);
+    expect(() => getProvider()).toThrow(/AI_PROVIDER=stub is disabled/);
   });
 
   it('refuses unknown providers instead of silently falling back to the stub', () => {

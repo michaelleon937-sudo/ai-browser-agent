@@ -66,6 +66,10 @@ const EXPECTED_MAPPINGS = [
   ['agent_get_run', 'agent.get_run'],
   ['agent_get_logs', 'agent.get_logs'],
   ['agent_retry_run', 'agent.retry_run'],
+  ['agent_message_send', 'agent.message_send'],
+  ['agent_message_inbox', 'agent.message_inbox'],
+  ['agent_message_outbox', 'agent.message_outbox'],
+  ['agent_message_ack', 'agent.message_ack'],
   ['browser_open', 'browser.open'],
   ['browser_inspect', 'browser.inspect'],
   ['browser_screenshot', 'browser.screenshot'],
@@ -139,8 +143,8 @@ describe('Remote MCP Gateway', () => {
     ({ MCP_TOOL_DEFINITIONS, createMcpServerInstance, mountMcp } = await import('../../mcp/server.js'));
   });
 
-  it('exposes exactly 136 MCP definitions', () => {
-    expect(MCP_TOOL_DEFINITIONS).toHaveLength(136);
+  it('exposes exactly 140 MCP definitions', () => {
+    expect(MCP_TOOL_DEFINITIONS).toHaveLength(140);
   });
 
   it('uses the exact MCP to Control mapping', () => {
@@ -190,7 +194,7 @@ describe('Remote MCP Gateway', () => {
   it('registers all MCP definitions with the MCP server', () => {
     createMcpServerInstance();
 
-    expect(registeredTools).toHaveLength(136);
+    expect(registeredTools).toHaveLength(140);
     expect(registeredTools.map((tool) => tool.name))
       .toEqual(MCP_TOOL_DEFINITIONS.map((definition) => definition.mcpName));
   });
@@ -266,7 +270,7 @@ describe('Remote MCP Gateway', () => {
         service: 'mcp-gateway',
         transport: 'streamable-http',
         path: '/mcp',
-        toolCount: 136,
+        toolCount: 140,
       });
 
       const unauthorized = await fetch(`http://127.0.0.1:${port}/mcp`, {
@@ -315,5 +319,53 @@ describe('Remote MCP Gateway', () => {
     } finally {
       await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
     }
+  });
+});
+
+describe('MCP agent-to-agent messaging tools', () => {
+  let MCP_TOOL_DEFINITIONS;
+  let createMcpServerInstance;
+
+  beforeEach(async () => {
+    registeredTools.length = 0;
+    invokeControlTool.mockClear();
+    process.env.NEXORA_AGENT_SHARED_SECRET = TENANT_SECRET;
+    ({ signTenantToken } = await import('../../control/tenant-auth.js'));
+    ({ MCP_TOOL_DEFINITIONS, createMcpServerInstance } = await import('../../mcp/server.js'));
+    createMcpServerInstance();
+  });
+
+  it('registers send, inbox, outbox and acknowledgement tools through Control', () => {
+    const names = MCP_TOOL_DEFINITIONS.map((tool) => tool.mcpName);
+    expect(names).toContain('agent_message_send');
+    expect(names).toContain('agent_message_inbox');
+    expect(names).toContain('agent_message_outbox');
+    expect(names).toContain('agent_message_ack');
+    for (const name of ['agent_message_send', 'agent_message_inbox', 'agent_message_outbox', 'agent_message_ack']) {
+      const definition = MCP_TOOL_DEFINITIONS.find((tool) => tool.mcpName === name);
+      expect(definition.controlName.startsWith('agent.message_')).toBe(true);
+      expect(definition.inputSchema.additionalProperties).toBe(false);
+      expect(definition.inputSchema.properties).not.toHaveProperty('idempotencyKey');
+    }
+  });
+
+  it('forwards the authenticated request idempotency header to Control', async () => {
+    const send = registeredTools.find((tool) => tool.name === 'agent_message_send');
+    expect(send).toBeTruthy();
+    const key = 'mcp-agent-message-123';
+    const tenantToken = signTenantToken({ tenantId: 'tenant-mcp-agent', operatorId: 'mcp-operator' });
+    await send.handler({
+      senderAgentId: 'planner_agent',
+      recipientAgentId: 'research_agent',
+      payload: { objective: 'collect evidence' },
+    }, { requestInfo: { headers: {
+      'idempotency-key': key,
+      'x-nexora-tenant-token': tenantToken,
+    } } });
+    expect(invokeControlTool).toHaveBeenCalledWith(expect.objectContaining({
+      toolName: 'agent.message_send',
+      idempotencyKey: key,
+      source: 'mcp',
+    }));
   });
 });
