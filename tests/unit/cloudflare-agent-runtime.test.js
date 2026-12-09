@@ -170,8 +170,7 @@ describe('Cloudflare agent runtime', () => {
     expect(browser.page.clickCount).toBe(0);
     const taskStore = stores.get('agent-state:tenant-a:approval-1');
     taskStore.set('agent_lock', { expiresAt: Date.now() + 120000 });
-    const blockedApproval = await handleAgentRequest(request('/api/agent/v1/approve', { taskId: 'approval-1', approvalId: pending.approvalId, approved: true }), env, {}, browser.puppeteer, h);
-    expect(blockedApproval.status).toBe(409);
+    await expect(handleAgentRequest(request('/api/agent/v1/approve', { taskId: 'approval-1', approvalId: pending.approvalId, approved: true }), env, {}, browser.puppeteer, h)).rejects.toMatchObject({ status: 409, code: 'task_already_running' });
     expect(taskStore.get('agent_state').status).toBe('awaiting_approval');
     taskStore.delete('agent_lock');
     const approved = await handleAgentRequest(request('/api/agent/v1/approve', { taskId: 'approval-1', approvalId: pending.approvalId, approved: true }), env, {}, browser.puppeteer, h);
