@@ -13,7 +13,7 @@ CLOUDMAILIN_OUTBOUND_TEST_MODE = "true"
 EMAIL_AUTOREPLY_ENABLED = "false"
 EMAIL_NOTIFICATIONS_ENABLED = "false"
 TENANT_WEBHOOK_ROUTING_REQUIRED = "true"
-CLOUDMAILIN_TENANT_ROUTES = '{"7ab45b2340e657a399f8@cloudmailin.net":"9ee95449-fb10-4a8f-8084-14808d69e145"}'
+CLOUDMAILIN_TENANT_ROUTES = '{"7ab45b2340e657a399f8@cloudmailin.net":"568c0950-0b3c-4b78-a409-cb0d5f5ae3f9"}'
 AI_MODEL = "@cf/openai/gpt-oss-20b"
 NEXORA_EMAIL_ASSISTANT_URL = "https://nexora-intelligence-git-fe-5fe134-michaelleon937-sudos-projects.vercel.app/api/agent/email-assistant"
 
@@ -25,7 +25,7 @@ CLOUDMAILIN_OUTBOUND_TEST_MODE = "true"
 EMAIL_AUTOREPLY_ENABLED = "false"
 EMAIL_NOTIFICATIONS_ENABLED = "false"
 TENANT_WEBHOOK_ROUTING_REQUIRED = "true"
-CLOUDMAILIN_TENANT_ROUTES = '{"7ab45b2340e657a399f8@cloudmailin.net":"9ee95449-fb10-4a8f-8084-14808d69e145"}'
+CLOUDMAILIN_TENANT_ROUTES = '{"7ab45b2340e657a399f8@cloudmailin.net":"568c0950-0b3c-4b78-a409-cb0d5f5ae3f9"}'
 AI_MODEL = "@cf/openai/gpt-oss-20b"
 NEXORA_EMAIL_ASSISTANT_URL = "https://nexora-intelligence-git-fe-5fe134-michaelleon937-sudos-projects.vercel.app/api/agent/email-assistant"
 
