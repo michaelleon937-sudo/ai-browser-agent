@@ -89,3 +89,16 @@ it('exposes a trusted in-process catalog without exposing denied handlers', () =
   expect(catalog.find((entry) => entry.tool === 'search.web').ambiguous).toBe(false);
   expect(catalog.find((entry) => entry.tool === 'payments.charge').denied).toBe(true);
 });
+
+
+it('forks a clean registry with trusted static handlers and excludes ephemeral specialists', async () => {
+  const registry = createAgentRegistry([
+    { id: 'static_agent', capabilities: ['research'], allowedTools: ['search.web'], handlers: { 'search.web': async () => ({ source: 'static' }) } },
+    { id: 'ephemeral_agent', capabilities: ['research'], allowedTools: ['search.temp'], ephemeral: true, handlers: { 'search.temp': async () => ({ source: 'ephemeral' }) } },
+  ]);
+  const child = registry.fork();
+  expect(child.get('static_agent')).not.toBeNull();
+  expect(child.get('ephemeral_agent')).toBeNull();
+  await expect(child.execute('static_agent', 'search.web', {})).resolves.toEqual({ source: 'static' });
+  expect(registry.get('ephemeral_agent').ephemeral).toBe(true);
+});

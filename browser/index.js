@@ -19,16 +19,36 @@ import fs from 'node:fs';
 import { config } from '../config/index.js';
 import { currentTenantId, currentTaskId, withTenant, withTask, requireTenantId } from './tenant-context.js';
 import { withTenantPage, listSessions, closeAll as closeAllTenantSessions } from './session-registry.js';
+import { checkBrowserRequest } from '../control/policy.js';
 
 
 let browserInstance = null;
 let contextInstance = null;
 let pageInstance = null;
 let launching = null;
+const guardedPages = new WeakSet();
+
+/** Install once per page, before navigation, to guard redirects and requests. */
+export async function installRequestGuard(page, { validateRequest = checkBrowserRequest } = {}) {
+  if (!page || typeof page.route !== 'function' || guardedPages.has(page)) return;
+  await page.route('**/*', async (route) => {
+    const request = route.request();
+    const requestUrl = request.url();
+    if (/^(?:about:blank|data:|blob:)/i.test(requestUrl)) return route.continue();
+    const isNavigationRequest = typeof request.isNavigationRequest === 'function' && request.isNavigationRequest();
+    const decision = await validateRequest(requestUrl, { requireAllowlist: isNavigationRequest });
+    if (!decision.allow) return route.abort('blockedbyclient');
+    return route.continue();
+  });
+  guardedPages.add(page);
+}
 
 
 async function ensureLaunched() {
-  if (pageInstance && !pageInstance.isClosed()) return pageInstance;
+  if (pageInstance && !pageInstance.isClosed()) {
+    await installRequestGuard(pageInstance);
+    return pageInstance;
+  }
   if (launching) return launching;
 
 
@@ -54,6 +74,7 @@ async function ensureLaunched() {
     browserInstance = contextInstance.browser();
     pageInstance = contextInstance.pages()[0] || (await contextInstance.newPage());
     pageInstance.setDefaultTimeout(config.browser.actionTimeoutMs);
+    await installRequestGuard(pageInstance);
 
 
     contextInstance.on('close', () => {
@@ -111,9 +132,13 @@ async function ensureTargetPresent(page, target) {
 
 async function withPage(fn) {
   if (tenantScoped()) {
-    return withTenantPage(currentTenantId(), (page) => fn(page), { taskId: currentTaskId() });
+    return withTenantPage(currentTenantId(), async (page) => {
+      await installRequestGuard(page);
+      return fn(page);
+    }, { taskId: currentTaskId() });
   }
   const page = await ensureLaunched();
+  await installRequestGuard(page);
   return fn(page);
 }
 
@@ -168,7 +193,18 @@ const api = {
       const loc = resolveTarget(page, target);
       if (doubleClick) await loc.dblclick({ button });
       else await loc.click({ button });
-      return api.getPageInfo();
+      try {
+        return await api.getPageInfo();
+      } catch (error) {
+        // A successful link click may destroy the old execution context while
+        // Chromium navigates. The click itself has already completed; report
+        // navigation as success instead of converting it into an action error.
+        const message = String(error?.message || error || '');
+        if (/execution context was destroyed|most likely because of a navigation|target closed/i.test(message)) {
+          return { ok: true, navigated: true, url: page.url() };
+        }
+        throw error;
+      }
     });
   },
 
@@ -302,6 +338,7 @@ const api = {
     const context = await withContext((c) => c);
     if (!context) return { tabs: [] };
     const page = await context.newPage();
+    await installRequestGuard(page);
     // Track the newest tab as the active page for this scope only.
     if (tenantScoped()) {
       const { getSession } = await import('./session-registry.js');

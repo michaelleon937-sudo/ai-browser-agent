@@ -6,6 +6,7 @@ import { runAgent, cancelRun } from '../../agent/index.js';
 import { isSchedulerRunning } from '../../scheduler/index.js';
 import { config } from '../../config/index.js';
 import { getOrCreateSession, incrementAttempt, canRetry, REPAIR_STATES } from '../repair.js';
+import { listWorkspaceFiles, readWorkspaceFile, writeWorkspaceFile, searchWorkspaceFiles, runWorkspaceCheck } from '../../agent/workspace/index.js';
 
 export async function createTask(args = {}) {
   const { name, goal, cronExpression, timezone, metadata } = args;
@@ -191,6 +192,17 @@ export const agentTools = {
   'agent.message_inbox': listAgentInbox,
   'agent.message_outbox': listAgentOutbox,
   'agent.message_ack': acknowledgeAgentMessage,
+  'workspace.list_files': (args = {}) => listWorkspaceFiles(args),
+  'workspace.read_file': (args = {}) => readWorkspaceFile(args),
+  'workspace.search_files': (args = {}) => searchWorkspaceFiles(args),
+  'workspace.write_file': (args = {}) => {
+    if (args.approved !== true) { const err = new Error('workspace.write_file requires explicit approval (approved=true)'); err.status = 403; err.code = 'APPROVAL_REQUIRED'; throw err; }
+    return writeWorkspaceFile(args);
+  },
+  'workspace.run_check': async (args = {}) => {
+    if (args.approved !== true) { const err = new Error('workspace.run_check requires explicit approval (approved=true)'); err.status = 403; err.code = 'APPROVAL_REQUIRED'; throw err; }
+    return { ...(await runWorkspaceCheck(args)), approvalRequired: true };
+  },
 };
 
 // Durable agent-to-agent coordination. Messages are data only: receipt never

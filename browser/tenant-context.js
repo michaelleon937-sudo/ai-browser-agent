@@ -7,7 +7,7 @@ const storage = new AsyncLocalStorage();
 
 export const DEFAULT_TENANT = '__default__';
 const TENANT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const TASK_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const TASK_ID_PATTERN = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$/;
 
 export class TenantScopeError extends Error {
   constructor(message) {

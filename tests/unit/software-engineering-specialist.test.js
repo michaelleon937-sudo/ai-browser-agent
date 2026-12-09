@@ -6,6 +6,7 @@ import {
   listDefaultSpecialists,
   verifyObjectiveDependencies,
 } from '../../orchestration/objective-engine.js';
+import { selectCapabilities } from '../../orchestration/capabilities.js';
 
 describe('software engineering specialist', () => {
   it('classifies repository implementation work explicitly', () => {
@@ -28,13 +29,44 @@ describe('software engineering specialist', () => {
       'github.run_tests',
       'github.get_test_results',
       'github.create_pull_request',
+      'workspace.list_files',
+      'workspace.read_file',
+      'workspace.search_files',
+      'workspace.write_file',
+      'workspace.run_check',
     ]));
     expect(specialist.requiresApprovalFor).toEqual(expect.arrayContaining([
       'github.create_repair_branch',
       'github.modify_file',
       'github.run_tests',
       'github.create_pull_request',
+      'workspace.write_file',
+      'workspace.run_check',
     ]));
+  });
+
+
+  it('routes repository and terminal work to the software-engineering capability', () => {
+    expect(selectCapabilities({ classification: 'SOFTWARE_ENGINEERING', goal: 'Fix a repository bug' }))
+      .toContain('software_engineering');
+  });
+
+  it('routes orchestration and multi-agent swarm work to the supervisor capability', () => {
+    expect(selectCapabilities({ classification: 'SUPERVISOR', goal: 'Coordinate a multi-agent swarm and delegate parallel sub-tasks' }))
+      .toContain('supervisor');
+  });
+
+  it('requires approval and verifiable least-privilege evidence for workspace checks', () => {
+    const unsafe = verifyObjectiveDependencies({
+      expectedSteps: [{ id: 'check', tool: 'workspace.run_check' }],
+      dependencies: { check: { ok: true, status: 'PASSED', check: 'unit', approvalRequired: true, execution: { sandbox: 'docker', network: 'bridge', rootFilesystem: 'read-write', capabilities: 'all', noNewPrivileges: false, shell: true } } },
+    });
+    const safe = verifyObjectiveDependencies({
+      expectedSteps: [{ id: 'check', tool: 'workspace.run_check' }],
+      dependencies: { check: { ok: true, status: 'PASSED', check: 'unit', approvalRequired: true, execution: { sandbox: 'docker', network: 'none', rootFilesystem: 'read-only', capabilities: 'dropped', noNewPrivileges: true, shell: false } } },
+    });
+    expect(unsafe.passed).toBe(false);
+    expect(safe.passed).toBe(true);
   });
 
   it('builds a validated software-engineering graph with a repair branch and draft PR', () => {

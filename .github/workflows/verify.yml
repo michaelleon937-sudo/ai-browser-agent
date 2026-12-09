@@ -2,8 +2,17 @@ name: Verify
 
 on:
   workflow_dispatch:
+    inputs:
+      apply_dependency_fixes:
+        description: "Apply available npm security fixes on this Preview branch and commit only after all tests pass"
+        required: false
+        type: boolean
+        default: false
   push:
     branches: [master]
+
+permissions:
+  contents: write
 
 jobs:
   test:
@@ -16,6 +25,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+          persist-credentials: true
 
       - name: Record commit under test
         run: |
@@ -45,6 +55,32 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Apply available dependency security fixes
+        if: ${{ inputs.apply_dependency_fixes }}
+        run: |
+          npm audit fix --force || true
+          npm install @modelcontextprotocol/node@^2.1.2 @modelcontextprotocol/server@^2.5.0 @modelcontextprotocol/express@^2.0.2
+          npm audit fix
+
+      - name: Audit dependency vulnerabilities (read-only)
+        continue-on-error: true
+        run: |
+          npm audit --json > "$RUNNER_TEMP/npm-audit.json" || true
+          node - "$RUNNER_TEMP/npm-audit.json" <<'NODE'
+          const fs = require("node:fs");
+          const report = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+          const counts = report.metadata?.vulnerabilities ?? {};
+          console.log("NPM_AUDIT_COUNTS", JSON.stringify(counts));
+          for (const [name, item] of Object.entries(report.vulnerabilities ?? {})) {
+            const via = (item.via ?? []).map((entry) => typeof entry === "string" ? entry : entry.title).join("; ");
+            console.log("NPM_AUDIT_PACKAGE", JSON.stringify({ name, severity: item.severity, direct: item.isDirect, range: item.range, fixAvailable: item.fixAvailable, via }));
+          }
+          NODE
+
+      - name: Enforce zero dependency vulnerabilities after remediation
+        if: ${{ inputs.apply_dependency_fixes }}
+        run: npm audit --audit-level=low
+
       - name: Install Playwright system dependencies
         run: sudo env "PATH=$PATH" npx playwright install-deps chromium
 
@@ -65,3 +101,16 @@ jobs:
 
       - name: Run full suite (npm run test:all)
         run: npm run test:all
+
+      - name: Commit verified dependency security updates
+        if: ${{ inputs.apply_dependency_fixes && success() }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json
+          if git diff --cached --quiet; then
+            echo "No dependency file changes to commit."
+          else
+            git commit -m "fix(security): remediate audited npm vulnerabilities"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi

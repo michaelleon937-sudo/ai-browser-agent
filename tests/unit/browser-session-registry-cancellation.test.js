@@ -1,8 +1,7 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import http from 'node:http';
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'aba-session-cancel-'));
 process.env.DATA_DIR = tmpRoot;
@@ -11,13 +10,8 @@ process.env.BROWSER_TENANT_ISOLATION = '1';
 process.env.BROWSER_MAX_TENANT_CONTEXTS = '8';
 process.env.BROWSER_CONTEXT_IDLE_TIMEOUT_MS = '60000';
 
-const { withTenant } = await import('../../browser/tenant-context.js');
-const browserApi = (await import('../../browser/index.js')).default;
-const { config } = await import('../../config/index.js');
 const registry = await import('../../browser/session-registry.js');
-
-let server;
-let pageUrl;
+const { config } = await import('../../config/index.js');
 
 async function waitUntil(predicate, timeoutMs = 8000) {
   const started = Date.now();
@@ -28,18 +22,8 @@ async function waitUntil(predicate, timeoutMs = 8000) {
   throw new Error('Timed out waiting for browser session state.');
 }
 
-beforeAll(async () => {
-  server = http.createServer((req, res) => {
-    res.writeHead(200, { 'content-type': 'text/html' });
-    res.end('<html><body><h1>session lifecycle test</h1></body></html>');
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  pageUrl = `http://127.0.0.1:${server.address().port}/`;
-});
-
 afterAll(async () => {
   await registry.closeAll();
-  if (server) await new Promise((resolve) => server.close(resolve));
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 });
 
@@ -52,16 +36,12 @@ describe('browser session creation cancellation', () => {
     let activeOperation;
 
     try {
-      activeOperation = withTenant('shutdown-owner', async () => {
-        await browserApi.navigate(pageUrl);
+      activeOperation = registry.withTenantPage('shutdown-owner', async () => {
         await new Promise((resolve) => { releaseActive = resolve; });
       });
 
       await waitUntil(() => typeof releaseActive === 'function');
-      const queuedOperation = withTenant('shutdown-waiter', async () => {
-        await browserApi.navigate(pageUrl);
-        return 'must-not-run';
-      }).then(() => 'resolved', () => 'rejected');
+      const queuedOperation = registry.withTenantPage('shutdown-waiter', async () => 'must-not-run').then(() => 'resolved', () => 'rejected');
       await waitUntil(() => registry.__testing.waitingCount() === 1);
 
       await registry.closeAll();
@@ -89,16 +69,12 @@ describe('browser session creation cancellation', () => {
     let activeOperation;
 
     try {
-      activeOperation = withTenant('tenant-owner', async () => {
-        await browserApi.navigate(pageUrl);
+      activeOperation = registry.withTenantPage('tenant-owner', async () => {
         await new Promise((resolve) => { releaseActive = resolve; });
       });
       await waitUntil(() => typeof releaseActive === 'function');
 
-      const queuedOperation = withTenant('tenant-to-close', async () => {
-        await browserApi.navigate(pageUrl);
-        return 'must-not-run';
-      }).then(() => 'resolved', () => 'rejected');
+      const queuedOperation = registry.withTenantPage('tenant-to-close', async () => 'must-not-run').then(() => 'resolved', () => 'rejected');
       await waitUntil(() => registry.__testing.waitingCount() === 1);
 
       await registry.closeTenant('tenant-to-close');
