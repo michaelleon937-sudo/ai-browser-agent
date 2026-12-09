@@ -236,11 +236,11 @@ async function executeBrowserTool({ name, args, env, tenantId, taskId, state, pu
     return withTaskBrowser({ puppeteer, env, tenantId, taskId, state }, async ({ page }) => {
       const meta = await page.$eval(selector, (el) => ({ tag: el.tagName.toLowerCase(), type: el.getAttribute('type') || '', text: (el.innerText || el.textContent || '').trim().slice(0, 160), ariaLabel: el.getAttribute('aria-label') || '', title: el.getAttribute('title') || '', name: el.getAttribute('name') || '', href: el.href || '' })).catch(() => null);
       if (!meta) throw Object.assign(new Error('The target element was not found'), { status: 404, code: 'element_not_found' });
-      if (isSensitiveAction(meta) && !isApproved) return approvalForAction({ env, tenantId, taskId, state, tool: name, args: { target: selector }, reason: `The selected element may submit or cause an external action: ${meta.text || meta.ariaLabel || meta.type || meta.tag}` });
       if (meta.href) {
         const target = ensureAllowedUrl(meta.href, state, assertPublicHttpUrl);
         if (!isAllowedHost(target.hostname, state.allowedDomains || [])) throw Object.assign(new Error('The link destination is outside the task allowlist'), { status: 403, code: 'browser_domain_not_allowed' });
       }
+      if (!isApproved) return approvalForAction({ env, tenantId, taskId, state, tool: name, args: { target: selector }, reason: `Human approval is required before clicking any page control because its event handler may cause an external action: ${meta.text || meta.ariaLabel || meta.type || meta.tag}` });
       await page.click(selector, { timeout: 12000 });
       await page.waitForTimeout(400).catch(() => {});
       state.pendingApproval = null;
@@ -443,12 +443,12 @@ async function startTask({ body, env, claims, puppeteer, helpers, requestId }) {
 
 async function continueTask({ body, env, claims, puppeteer, helpers, requestId }) {
   const taskId = safeTaskId(body.taskId);
-  const state = await readState(env, claims.tenantId, taskId);
-  if (!state) throw new helpers.ControlError(404, 'task_not_found', 'The task does not exist');
-  if (state.operatorId !== claims.sub) throw new helpers.ControlError(403, 'task_owner_mismatch', 'Only the task owner can continue it');
-  if (['completed','failed','cancelled','rejected'].includes(state.status)) throw new helpers.ControlError(409, 'task_terminal', 'This task is already in a terminal state');
   await lockTask(env, claims.tenantId, taskId, requestId);
   try {
+    const state = await readState(env, claims.tenantId, taskId);
+    if (!state) throw new helpers.ControlError(404, 'task_not_found', 'The task does not exist');
+    if (state.operatorId !== claims.sub) throw new helpers.ControlError(403, 'task_owner_mismatch', 'Only the task owner can continue it');
+    if (['completed','failed','cancelled','rejected'].includes(state.status)) throw new helpers.ControlError(409, 'task_terminal', 'This task is already in a terminal state');
     if (state.pendingApproval?.approved && state.pendingApproval.tool) {
       const pending = state.pendingApproval;
       const result = await executeBrowserTool({ name: pending.tool, args: pending.args || {}, env, tenantId: claims.tenantId, taskId, state, puppeteer, assertPublicHttpUrl: helpers.assertPublicHttpUrl, bytesToBase64: helpers.bytesToBase64 });
@@ -467,31 +467,52 @@ async function continueTask({ body, env, claims, puppeteer, helpers, requestId }
   } finally { await unlockTask(env, claims.tenantId, taskId); }
 }
 
-async function approveTask({ body, env, claims, helpers }) {
+async function approveTask({ body, env, claims, helpers, requestId }) {
   const taskId = safeTaskId(body.taskId);
-  const state = await readState(env, claims.tenantId, taskId);
-  if (!state) throw new helpers.ControlError(404, 'task_not_found', 'The task does not exist');
-  if (state.operatorId !== claims.sub) throw new helpers.ControlError(403, 'task_owner_mismatch', 'Only the task owner can approve it');
-  if (!state.pendingApproval || state.pendingApproval.id !== body.approvalId) throw new helpers.ControlError(404, 'approval_not_found', 'The pending approval does not exist');
-  if (body.approved !== true) { state.status = 'rejected'; state.pendingApproval = null; await writeState(env, claims.tenantId, taskId, state); return { ok: true, status: 'rejected', taskId }; }
-  state.pendingApproval.approved = true;
-  state.status = 'running';
-  await writeState(env, claims.tenantId, taskId, state);
-  return { ok: true, status: 'approved', taskId, approvalId: body.approvalId, continueRequired: true };
+  await lockTask(env, claims.tenantId, taskId, requestId);
+  try {
+    const state = await readState(env, claims.tenantId, taskId);
+    if (!state) throw new helpers.ControlError(404, 'task_not_found', 'The task does not exist');
+    if (state.operatorId !== claims.sub) throw new helpers.ControlError(403, 'task_owner_mismatch', 'Only the task owner can approve it');
+    if (['completed','failed','cancelled','rejected'].includes(state.status)) throw new helpers.ControlError(409, 'task_terminal', 'This task is already in a terminal state');
+    if (!state.pendingApproval || state.pendingApproval.id !== body.approvalId) throw new helpers.ControlError(404, 'approval_not_found', 'The pending approval does not exist');
+    if (state.pendingApproval.approved === true) return { ok: true, status: 'approved', taskId, approvalId: body.approvalId, continueRequired: true };
+    if (body.approved !== true) {
+      state.status = 'rejected';
+      state.pendingApproval = null;
+      await writeState(env, claims.tenantId, taskId, state);
+      return { ok: true, status: 'rejected', taskId };
+    }
+    state.pendingApproval.approved = true;
+    state.status = 'running';
+    await writeState(env, claims.tenantId, taskId, state);
+    return { ok: true, status: 'approved', taskId, approvalId: body.approvalId, continueRequired: true };
+  } finally {
+    await unlockTask(env, claims.tenantId, taskId);
+  }
 }
 
-async function cancelTask({ body, env, claims, puppeteer, helpers }) {
+async function cancelTask({ body, env, claims, puppeteer, helpers, requestId }) {
   const taskId = safeTaskId(body.taskId);
-  const state = await readState(env, claims.tenantId, taskId);
-  if (!state) throw new helpers.ControlError(404, 'task_not_found', 'The task does not exist');
-  if (state.operatorId !== claims.sub) throw new helpers.ControlError(403, 'task_owner_mismatch', 'Only the task owner can cancel it');
-  state.status = 'cancelled'; state.pendingApproval = null;
-  if (state.browserSessionId && env.BROWSER) {
-    try { const browser = await puppeteer.connect(env.BROWSER, state.browserSessionId); await browser.close(); } catch { /* expired session */ }
+  await lockTask(env, claims.tenantId, taskId, requestId);
+  try {
+    const state = await readState(env, claims.tenantId, taskId);
+    if (!state) throw new helpers.ControlError(404, 'task_not_found', 'The task does not exist');
+    if (state.operatorId !== claims.sub) throw new helpers.ControlError(403, 'task_owner_mismatch', 'Only the task owner can cancel it');
+    if (['completed','failed','rejected'].includes(state.status)) throw new helpers.ControlError(409, 'task_terminal', 'A terminal task cannot be cancelled');
+    if (state.status === 'cancelled') return { ok: true, status: 'cancelled', taskId };
+    const browserSessionId = state.browserSessionId;
+    state.status = 'cancelled';
+    state.pendingApproval = null;
+    state.browserSessionId = null;
+    await writeState(env, claims.tenantId, taskId, state);
+    if (browserSessionId && env.BROWSER) {
+      try { const browser = await puppeteer.connect(env.BROWSER, browserSessionId); await browser.close(); } catch { /* expired session */ }
+    }
+    return { ok: true, status: 'cancelled', taskId };
+  } finally {
+    await unlockTask(env, claims.tenantId, taskId);
   }
-  state.browserSessionId = null;
-  await writeState(env, claims.tenantId, taskId, state);
-  return { ok: true, status: 'cancelled', taskId };
 }
 
 async function taskStatus({ body, env, claims, helpers }) {
@@ -522,8 +543,8 @@ async function handleMcp(request, env, ctx, puppeteer, helpers, claims, requestI
   if (name === 'agent_run') output = await startTask({ body: args, env, claims, puppeteer, helpers, requestId });
   else if (name === 'agent_continue') output = await continueTask({ body: args, env, claims, puppeteer, helpers, requestId });
   else if (name === 'agent_status') output = await taskStatus({ body: args, env, claims, helpers });
-  else if (name === 'agent_approve') output = await approveTask({ body: args, env, claims, helpers });
-  else if (name === 'agent_cancel') output = await cancelTask({ body: args, env, claims, puppeteer, helpers });
+  else if (name === 'agent_approve') output = await approveTask({ body: args, env, claims, helpers, requestId });
+  else if (name === 'agent_cancel') output = await cancelTask({ body: args, env, claims, puppeteer, helpers, requestId });
   else throw new helpers.ControlError(403, 'mcp_tool_not_enabled', 'MCP tool is not enabled');
   return result({ content: [{ type: 'text', text: JSON.stringify(output) }], isError: output?.ok === false });
 }
@@ -543,7 +564,7 @@ async function handleA2A(request, env, ctx, puppeteer, helpers, claims, requestI
     return respond({ id: output.taskId, status: { state: output.status }, artifacts: [{ parts: [{ type: 'text', text: JSON.stringify(output) }] }] });
   }
   if (body.method === 'tasks/cancel') {
-    const output = await cancelTask({ body: { taskId: params.id || params.taskId }, env, claims, puppeteer, helpers });
+    const output = await cancelTask({ body: { taskId: params.id || params.taskId }, env, claims, puppeteer, helpers, requestId });
     return respond({ id: output.taskId, status: { state: output.status } });
   }
   throw new helpers.ControlError(404, 'a2a_method_not_found', 'A2A method is not supported');
@@ -561,8 +582,8 @@ export async function handleAgentRequest(request, env, ctx, puppeteer, helpers) 
   if (path === '/api/agent/v1/run') output = await startTask({ body, env, claims, puppeteer, helpers, requestId });
   else if (path === '/api/agent/v1/continue') output = await continueTask({ body, env, claims, puppeteer, helpers, requestId });
   else if (path === '/api/agent/v1/status') output = await taskStatus({ body, env, claims, helpers });
-  else if (path === '/api/agent/v1/approve') output = await approveTask({ body, env, claims, helpers });
-  else if (path === '/api/agent/v1/cancel') output = await cancelTask({ body, env, claims, puppeteer, helpers });
+  else if (path === '/api/agent/v1/approve') output = await approveTask({ body, env, claims, helpers, requestId });
+  else if (path === '/api/agent/v1/cancel') output = await cancelTask({ body, env, claims, puppeteer, helpers, requestId });
   else throw new helpers.ControlError(404, 'agent_route_not_found', 'Agent route was not found');
   return helpers.json(output);
 }
