@@ -24,6 +24,9 @@ const CHECK_SCRIPTS = Object.freeze({
   unit: 'test',
   integration: 'test:integration',
   full: 'test:all',
+  lint: 'lint',
+  typecheck: 'typecheck',
+  build: 'build',
 });
 const OUTPUT_LIMIT = 24 * 1024;
 
@@ -379,7 +382,7 @@ export async function runWorkspaceCheck({ check, file } = {}, { execFileImpl = e
   }
 
   const scriptName = CHECK_SCRIPTS[name];
-  if (!scriptName) throw new Error('Unsupported workspace check. Allowed: syntax, git-diff, unit, integration, full');
+  if (!scriptName) throw new Error('Unsupported workspace check. Allowed: syntax, git-diff, unit, integration, full, lint, typecheck, build');
   if (config.workspace.sandboxMode !== 'docker') {
     return {
       ok: false,

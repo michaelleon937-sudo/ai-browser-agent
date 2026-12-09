@@ -12,6 +12,7 @@ export const CAPABILITIES = Object.freeze({
   DELIVERY: 'delivery',
   CRM: 'crm',
   REPAIR: 'repair',
+  SOFTWARE_ENGINEERING: 'software_engineering',
 });
 
 /** Map classification / intent signals to ordered capabilities. */
@@ -29,6 +30,7 @@ export function selectCapabilities({ classification, requestedService, goal } = 
   if (c === 'INTERESTED' || c === 'FOLLOW_UP') selected.add(CAPABILITIES.RELATIONSHIP);
   if (/research|prospect|search/.test(service)) selected.add(CAPABILITIES.RESEARCH);
   if (/browser|scrape|navigate/.test(service)) selected.add(CAPABILITIES.BROWSER);
+  if (c === 'SOFTWARE_ENGINEERING' || /software engineering|source code|codebase|repository|\brepo\b|bug fix|refactor|pull request|programming|terminal/.test(service)) selected.add(CAPABILITIES.SOFTWARE_ENGINEERING);
 
   selected.add(CAPABILITIES.QA);
   selected.add(CAPABILITIES.DELIVERY);
@@ -47,6 +49,7 @@ export function describeCapability(name) {
     [CAPABILITIES.DELIVERY]: { module: 'client-delivery (approval-gated)', sideEffects: 'none until send_approved' },
     [CAPABILITIES.CRM]: { module: 'message-classification + CRM stores', sideEffects: false },
     [CAPABILITIES.REPAIR]: { module: 'control/repair + website selfRepair', sideEffects: false, maxAttempts: 3 },
+    [CAPABILITIES.SOFTWARE_ENGINEERING]: { module: 'GitHub repair workflow + tenant workspace + restricted Docker sandbox + GitHub Actions CI', sideEffects: 'approval-gated workspace writes, sandbox checks and draft PRs only' },
   };
   return map[name] || { module: 'unknown', sideEffects: false };
 }

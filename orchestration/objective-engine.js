@@ -13,6 +13,7 @@ import { createAgentRegistry } from './agent-registry.js';
 import { createSpecialistFactory } from './specialist-factory.js';
 import { runTaskGraph, validateTaskGraph } from './task-graph.js';
 import { inspectRepository, readFile, createRepairBranch, modifyFile, runTests, getTestResults, createPullRequest } from '../control/tools/github.js';
+import { listWorkspaceFiles, readWorkspaceFile, writeWorkspaceFile, searchWorkspaceFiles, runWorkspaceCheck } from '../agent/workspace/index.js';
 
 const clean = (value) => String(value ?? '').trim();
 const lower = (value) => clean(value).toLowerCase();
@@ -59,6 +60,17 @@ const defs = {
   'github.run_tests': { capability: 'software_engineering', requiresApproval: true, run: (args, context) => runTests({ ...args, approved: context.approved === true }) },
   'github.get_test_results': { capability: 'software_engineering', run: getTestResults },
   'github.create_pull_request': { capability: 'software_engineering', requiresApproval: true, run: (args, context) => createPullRequest({ ...args, approved: context.approved === true }) },
+  'workspace.list_files': { capability: 'software_engineering', run: listWorkspaceFiles },
+  'workspace.read_file': { capability: 'software_engineering', run: readWorkspaceFile },
+  'workspace.search_files': { capability: 'software_engineering', run: searchWorkspaceFiles },
+  'workspace.write_file': { capability: 'software_engineering', requiresApproval: true, run: (args, context) => {
+    if (context.approved !== true) { const err = new Error('workspace.write_file requires explicit approval'); err.status = 403; err.code = 'APPROVAL_REQUIRED'; throw err; }
+    return writeWorkspaceFile(args);
+  } },
+  'workspace.run_check': { capability: 'software_engineering', requiresApproval: true, run: async (args, context) => {
+    if (context.approved !== true) { const err = new Error('workspace.run_check requires explicit approval'); err.status = 403; err.code = 'APPROVAL_REQUIRED'; throw err; }
+    return { ...(await runWorkspaceCheck(args)), approvalRequired: true };
+  } },
   'quality.verify': {
     capability: 'qa',
     run: (args, context) => verifyObjectiveDependencies({
@@ -111,6 +123,11 @@ const toolGuidance = {
   'github.run_tests': { dependencyArgs: ['ref'], constraints: ['ref must be supplied or derived from a direct github.create_repair_branch/github.modify_file dependency.', 'CI dispatch is approval-gated.', 'A matching in-progress run for the exact head SHA is reused.'] },
   'github.get_test_results': { dependencyArgs: ['ref', 'after', 'headSha', 'runId'], optionalArgs: ['ref', 'after', 'headSha', 'runId', 'waitForCompletionMs', 'requireSuccess'], constraints: ['Derive ref, after, headSha and runId from a direct github.run_tests dependency when available.', 'Bind polling to the exact headSha and runId returned by github.run_tests.', 'waitForCompletionMs is capped at 180000.', 'Set requireSuccess=true before QA.'] },
   'github.create_pull_request': { requiredArgs: ['title', 'body'], dependencyArgs: ['branch'], constraints: ['branch may be derived from a direct github.create_repair_branch/github.modify_file/github.run_tests/github.get_test_results dependency.', 'Creates or reuses a draft PR only.', 'Never merge.'] },
+  'workspace.list_files': { optionalArgs: ['path', 'maxDepth', 'maxResults'], description: 'List files in the current tenant workspace; secrets, .git and dependency folders are excluded.' },
+  'workspace.read_file': { requiredArgs: ['path'], description: 'Read a regular, non-sensitive file from the tenant workspace; paths must be relative.' },
+  'workspace.search_files': { requiredArgs: ['query'], optionalArgs: ['path', 'maxResults'], description: 'Search safe text files in the tenant workspace without exposing absolute paths.' },
+  'workspace.write_file': { requiredArgs: ['path', 'content'], constraints: ['Explicit approval is mandatory.', 'Writes are tenant-scoped, atomic, size-limited, and reject traversal, symlinks and secret paths.'] },
+  'workspace.run_check': { requiredArgs: ['check'], optionalArgs: ['file'], constraints: ['Explicit approval is mandatory.', 'Allowed checks: syntax, git-diff, unit, integration, full, lint, typecheck, build.', 'No arbitrary shell or command strings are accepted.', 'Code-executing checks require a preloaded Docker image with network=none, read-only root filesystem, dropped capabilities and no-new-privileges; otherwise the result is BLOCKED.', 'Use GitHub Actions for repository CI when Docker sandbox mode is unavailable.'] },
 };
 
 export function listDefaultSpecialists() {
@@ -179,6 +196,20 @@ export function verifyObjectiveDependencies({ expectedSteps = [], dependencies =
       if (tool === 'github.create_pull_request') {
         if (result.draft !== true) problems.push('GitHub pull request must remain draft');
         if (result.merged === true) problems.push('GitHub pull request must not be merged');
+      }
+      if (tool === 'workspace.write_file') {
+        if (result.ok !== true || !result.path || !/^[a-f0-9]{64}$/i.test(String(result.sha256 || ''))) problems.push('workspace write must return a tenant-scoped SHA-256 file record');
+        if (result.approvalRequired !== true) problems.push('workspace write must be approval-gated');
+      }
+      if (tool === 'workspace.run_check') {
+        if (result.ok !== true || result.status !== 'PASSED') problems.push('workspace verification check must pass');
+        if (result.approvalRequired !== true) problems.push('workspace check must be approval-gated');
+        if (['unit', 'integration', 'full', 'lint', 'typecheck', 'build'].includes(String(result.check || ''))) {
+          const execution = result.execution || {};
+          if (execution.sandbox !== 'docker' || execution.network !== 'none' || execution.rootFilesystem !== 'read-only' || execution.capabilities !== 'dropped' || execution.noNewPrivileges !== true || execution.shell !== false) {
+            problems.push('code-executing workspace checks must prove the no-network, read-only, least-privilege Docker sandbox');
+          }
+        }
       }
     }
     evidence.push({ stepId: id, tool, passed: problems.length === 0, problems });

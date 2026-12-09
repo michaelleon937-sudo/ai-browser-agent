@@ -32,6 +32,11 @@ export const ALLOWED_TOOLS = Object.freeze([
   'github.get_test_results',
   'github.modify_file',
   'github.create_pull_request',
+  'workspace.list_files',
+  'workspace.read_file',
+  'workspace.search_files',
+  'workspace.write_file',
+  'workspace.run_check',
   'render.get_status',
   'render.get_logs',
   'render.get_deployments',
@@ -205,6 +210,8 @@ export const MUTATING_TOOLS = new Set([
   'github.run_tests',
   'github.modify_file',
   'github.create_pull_request',
+  'workspace.write_file',
+  'workspace.run_check',
   'render.deploy',
   'repair.start',
   'repair.advance',
@@ -283,7 +290,7 @@ export const MUTATING_TOOLS = new Set([
   'agent.message_ack',
 ]);
 
-export const TOOLS_REQUIRING_APPROVAL = new Set(['crm.send_invoice','crm.approve_invoice','payment.create','project.start','browser.click','browser.type','github.create_repair_branch','github.run_tests','github.modify_file','github.create_pull_request','render.deploy','outreach.approve','outreach.send_approved','commercial.send_quote','commercial.convert_quote','commercial.approve_refund','commercial.process_refund','client_delivery.approve','client_delivery.send_approved','website.approve','website.prepare_production','website.prepare_deployment','website.deploy','website.rollback','creative.render','supervisor.execute_objective','composio.hubspot.create_contact','composio.hubspot.update_contact','composio.calendar.create_event','composio.calendar.patch_event','composio.calendar.delete_event','composio.xero.create_draft_invoice']);
+export const TOOLS_REQUIRING_APPROVAL = new Set(['crm.send_invoice','crm.approve_invoice','payment.create','project.start','browser.click','browser.type','github.create_repair_branch','github.run_tests','github.modify_file','github.create_pull_request','render.deploy','outreach.approve','outreach.send_approved','commercial.send_quote','commercial.convert_quote','commercial.approve_refund','commercial.process_refund','client_delivery.approve','client_delivery.send_approved','website.approve','website.prepare_production','website.prepare_deployment','website.deploy','website.rollback','creative.render','supervisor.execute_objective','workspace.write_file','workspace.run_check','composio.hubspot.create_contact','composio.hubspot.update_contact','composio.calendar.create_event','composio.calendar.patch_event','composio.calendar.delete_event','composio.xero.create_draft_invoice']);
 
 const BLOCKED_HOST_HINTS=['checkout','pay.','payments','stripe.com','paypal.com','squareup.com','adyen.com'];
 export function isForbiddenTool(name){return FORBIDDEN_TOOLS.includes(String(name||''));}

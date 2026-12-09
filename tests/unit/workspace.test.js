@@ -110,12 +110,13 @@ describe('tenant engineering workspace', () => {
     expect(invalid.status).toBe('FAILED');
   });
 
-  it('blocks test suites unless the Docker sandbox is explicitly enabled', async () => {
+  it('blocks every code-executing check unless the Docker sandbox is explicitly enabled', async () => {
     const tenantId = 'workspace-docker-disabled';
     tenantRoot(tenantId);
-    const result = await withTenant(tenantId, () => runWorkspaceCheck({ check: 'unit' }));
-    expect(result.status).toBe('BLOCKED');
-    expect(result.reason).toBe('DOCKER_SANDBOX_DISABLED');
+    for (const check of ['unit', 'integration', 'full', 'lint', 'typecheck', 'build']) {
+      const result = await withTenant(tenantId, () => runWorkspaceCheck({ check }));
+      expect(result).toMatchObject({ ok: false, status: 'BLOCKED', reason: 'DOCKER_SANDBOX_DISABLED', check });
+    }
   });
 
   it('builds a no-network, least-privilege Docker command with no shell', () => {
