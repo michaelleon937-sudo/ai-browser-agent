@@ -46,9 +46,9 @@ binding = "BROWSER"
 name = "REPLAY_GUARD"
 class_name = "ReplayGuard"
 
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["ReplayGuard"]
+[exports.ReplayGuard]
+type = "durable-object"
+storage = "sqlite"
 
 [[previews.durable_objects.bindings]]
 name = "REPLAY_GUARD"
