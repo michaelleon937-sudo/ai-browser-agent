@@ -1,0 +1,186 @@
+import { randomUUID } from 'node:crypto';
+
+const MAX_GOAL = 8_000;
+const MAX_CARD_BYTES = 64 * 1024;
+const MAX_RESPONSE_BYTES = 256 * 1024;
+const ID_PATTERN = /^[a-z][a-z0-9_-]{1,63}$/;
+const TERMINAL = new Set(['TASK_STATE_COMPLETED', 'TASK_STATE_FAILED', 'TASK_STATE_CANCELED', 'TASK_STATE_REJECTED']);
+
+function error(message, code = 'A2A_FEDERATION_ERROR', status = 502) {
+  return Object.assign(new Error(message), { code, status });
+}
+
+function httpsUrl(value, base, label) {
+  let url;
+  try { url = new URL(value, base); } catch { throw error(label + ' must be a valid URL', 'A2A_PEER_CONFIG_INVALID', 400); }
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
+    throw error(label + ' must be HTTPS without credentials, query, or fragment', 'A2A_PEER_CONFIG_INVALID', 400);
+  }
+  return url;
+}
+
+function normalizePeer(input) {
+  const id = String(input?.id || '').trim().toLowerCase();
+  if (!ID_PATTERN.test(id)) throw error('Remote peer id is invalid', 'A2A_PEER_CONFIG_INVALID', 400);
+  const base = httpsUrl(input.url, undefined, 'Remote peer URL');
+  const card = httpsUrl(input.agentCardUrl || '/.well-known/agent-card.json', base, 'Agent Card URL');
+  if (card.origin !== base.origin) throw error('Agent Card URL must remain on the configured peer origin', 'A2A_PEER_CONFIG_INVALID', 400);
+  const capabilities = [...new Set((input.capabilities || []).map((x) => String(x).trim().toLowerCase()).filter((x) => /^[a-z][a-z0-9_-]{0,63}$/.test(x)))];
+  if (!capabilities.length) throw error('An explicit capability allowlist is required', 'A2A_PEER_CONFIG_INVALID', 400);
+  if (typeof input.authToken !== 'string' && typeof input.authTokenProvider !== 'function') throw error('A peer bearer credential is required', 'A2A_PEER_CONFIG_INVALID', 400);
+  return Object.freeze({ id, baseUrl: base.toString(), origin: base.origin, cardUrl: card.toString(), capabilities, authToken: input.authToken || null, authTokenProvider: input.authTokenProvider || null });
+}
+
+async function readJson(response, maxBytes) {
+  const declared = Number(response.headers?.get?.('content-length') || 0);
+  if (declared > maxBytes) throw error('Remote response exceeds size limit', 'A2A_RESPONSE_TOO_LARGE');
+  const text = await response.text();
+  if (Buffer.byteLength(text, 'utf8') > maxBytes) throw error('Remote response exceeds size limit', 'A2A_RESPONSE_TOO_LARGE');
+  try { return JSON.parse(text); } catch { throw error('Remote agent returned invalid JSON', 'A2A_INVALID_RESPONSE'); }
+}
+
+function abortGuard(signal, timeoutMs) {
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal?.reason || new Error('Aborted'));
+  if (signal?.aborted) abort(); else signal?.addEventListener('abort', abort, { once: true });
+  const timer = setTimeout(() => controller.abort(new Error('Timed out')), timeoutMs);
+  return { signal: controller.signal, cleanup: () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); } };
+}
+
+function wait(ms, signal) {
+  if (signal?.aborted) return Promise.reject(signal.reason || new Error('Aborted'));
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(done, ms);
+    function done() { signal?.removeEventListener('abort', aborted); resolve(); }
+    function aborted() { clearTimeout(timer); signal?.removeEventListener('abort', aborted); reject(signal.reason || new Error('Aborted')); }
+    signal?.addEventListener('abort', aborted, { once: true });
+  });
+}
+
+export function createAgentFederation({ peers = [], fetchImpl = globalThis.fetch, tenantTokenProvider, defaultTimeoutMs = 8_000, now = Date.now } = {}) {
+  if (typeof fetchImpl !== 'function') throw new TypeError('fetch implementation required');
+  if (typeof tenantTokenProvider !== 'function') throw new TypeError('tenant token provider required');
+  if (!Array.isArray(peers) || peers.length > 32) throw new TypeError('At most 32 peers may be configured');
+  const configured = new Map();
+  const discovered = new Map();
+  for (const input of peers) {
+    const peer = normalizePeer(input);
+    if (configured.has(peer.id)) throw error('Duplicate remote peer: ' + peer.id, 'A2A_PEER_CONFIG_INVALID', 400);
+    configured.set(peer.id, peer);
+  }
+
+  async function request(peer, url, init = {}, { signal, timeoutMs = defaultTimeoutMs, maxBytes = MAX_RESPONSE_BYTES } = {}) {
+    const guard = abortGuard(signal, Math.max(250, Math.min(60_000, Number(timeoutMs) || defaultTimeoutMs)));
+    try {
+      const response = await fetchImpl(url, { ...init, signal: guard.signal, redirect: 'error', headers: { accept: 'application/json', ...(init.headers || {}) } });
+      if (response.url && new URL(response.url).origin !== peer.origin) throw error('Remote request changed origin', 'A2A_PEER_ENDPOINT_REJECTED');
+      if (!response.ok) throw error('Remote agent returned HTTP ' + response.status, 'A2A_REMOTE_HTTP_ERROR');
+      return await readJson(response, maxBytes);
+    } catch (cause) {
+      if (guard.signal.aborted || cause?.name === 'AbortError') throw error('Remote request timed out or was cancelled', 'A2A_REMOTE_TIMEOUT', 504);
+      throw cause?.code ? cause : error('Remote request failed: ' + String(cause?.message || cause), 'A2A_REMOTE_UNAVAILABLE');
+    } finally { guard.cleanup(); }
+  }
+
+  async function discoverPeer(peerId, { force = false, signal } = {}) {
+    const id = String(peerId || '').trim().toLowerCase();
+    const peer = configured.get(id);
+    if (!peer) throw error('Peer is not configured: ' + id, 'A2A_PEER_NOT_FOUND', 404);
+    if (!force && discovered.has(id)) return discovered.get(id);
+    const card = await request(peer, peer.cardUrl, { method: 'GET' }, { signal, maxBytes: MAX_CARD_BYTES });
+    if (!card || typeof card.name !== 'string' || !Array.isArray(card.supportedInterfaces)) throw error('Invalid A2A Agent Card', 'A2A_INVALID_AGENT_CARD');
+    const binding = card.supportedInterfaces.find((x) => x?.protocolBinding === 'JSONRPC' && String(x.protocolVersion) === '1.0' && typeof x.url === 'string');
+    if (!binding) throw error('Peer does not expose A2A JSON-RPC 1.0', 'A2A_PROTOCOL_UNSUPPORTED');
+    const endpoint = httpsUrl(binding.url, peer.baseUrl, 'A2A endpoint');
+    if (endpoint.origin !== peer.origin) throw error('Agent Card endpoint escaped configured origin', 'A2A_PEER_ENDPOINT_REJECTED');
+    const advertised = new Set();
+    for (const skill of card.skills || []) {
+      if (skill?.id) advertised.add(String(skill.id).toLowerCase());
+      for (const tag of skill?.tags || []) advertised.add(String(tag).toLowerCase());
+    }
+    const capabilities = peer.capabilities.filter((x) => advertised.has(x));
+    if (!capabilities.length) throw error('Agent Card has no configured capabilities', 'A2A_CAPABILITY_MISMATCH', 403);
+    const agent = Object.freeze({ id, name: card.name.slice(0, 120), description: String(card.description || '').slice(0, 500), version: String(card.version || '').slice(0, 40), endpoint: endpoint.toString(), capabilities, discoveredAt: new Date(now()).toISOString() });
+    discovered.set(id, agent);
+    return agent;
+  }
+
+  async function authHeaders(peer, tenantId) {
+    const tenant = String(tenantId || '').trim();
+    if (!tenant || tenant.length > 128) throw error('Trusted tenantId is required', 'A2A_TENANT_REQUIRED', 400);
+    const token = peer.authToken || await peer.authTokenProvider?.({ peerId: peer.id, tenantId: tenant });
+    const tenantToken = await tenantTokenProvider({ peerId: peer.id, tenantId: tenant });
+    if (typeof token !== 'string' || !token.trim()) throw error('Peer credential unavailable', 'A2A_PEER_AUTH_UNAVAILABLE', 503);
+    if (typeof tenantToken !== 'string' || !tenantToken.trim()) throw error('Signed tenant token unavailable', 'A2A_TENANT_TOKEN_UNAVAILABLE', 503);
+    return { authorization: 'Bearer ' + token, 'X-Nexora-Tenant-Token': tenantToken };
+  }
+
+  async function rpc(peerId, method, params, { tenantId, idempotencyKey, signal, timeoutMs } = {}) {
+    const peer = configured.get(String(peerId || '').trim().toLowerCase());
+    if (!peer) throw error('Peer is not configured', 'A2A_PEER_NOT_FOUND', 404);
+    const agent = await discoverPeer(peer.id, { signal });
+    const headers = await authHeaders(peer, tenantId);
+    if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
+    const requestId = randomUUID();
+    const payload = await request(peer, agent.endpoint, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params }) }, { signal, timeoutMs });
+    if (payload?.jsonrpc !== '2.0' || payload.id !== requestId) throw error('JSON-RPC response does not match request', 'A2A_INVALID_RESPONSE');
+    if (payload.error) throw Object.assign(error(String(payload.error.message || 'Remote RPC failed'), 'A2A_REMOTE_RPC_ERROR'), { remoteCode: payload.error.code });
+    if (!Object.hasOwn(payload, 'result')) throw error('JSON-RPC response has no result', 'A2A_INVALID_RESPONSE');
+    return payload.result;
+  }
+
+  async function sendTask(peerId, { tenantId, goal, contextId, idempotencyKey, name, signal } = {}) {
+    const text = String(goal || '').trim();
+    const key = String(idempotencyKey || '').trim();
+    if (!text || text.length > MAX_GOAL) throw error('Goal must contain 1 to 8,000 characters', 'A2A_INVALID_GOAL', 400);
+    if (key.length < 8 || key.length > 256) throw error('Stable idempotency key (8-256 chars) required', 'A2A_IDEMPOTENCY_REQUIRED', 400);
+    const message = { messageId: randomUUID(), role: 'ROLE_USER', parts: [{ text }] };
+    if (contextId) message.contextId = String(contextId).slice(0, 128);
+    return rpc(peerId, 'SendMessage', { name: String(name || 'Federated task').slice(0, 120), message }, { tenantId, idempotencyKey: key, signal });
+  }
+
+  async function getTask(peerId, { tenantId, taskId, signal } = {}) {
+    const id = String(taskId || '').trim();
+    if (!id || id.length > 128) throw error('Valid remote task id required', 'A2A_INVALID_TASK_ID', 400);
+    return rpc(peerId, 'GetTask', { id }, { tenantId, signal });
+  }
+
+  async function cancelTask(peerId, { tenantId, taskId, idempotencyKey, signal } = {}) {
+    const id = String(taskId || '').trim();
+    const key = String(idempotencyKey || '').trim();
+    if (!id || id.length > 128) throw error('Valid remote task id required', 'A2A_INVALID_TASK_ID', 400);
+    if (key.length < 8 || key.length > 256) throw error('Stable cancellation idempotency key required', 'A2A_IDEMPOTENCY_REQUIRED', 400);
+    return rpc(peerId, 'CancelTask', { id }, { tenantId, idempotencyKey: key, signal });
+  }
+
+  async function runTask(peerId, input = {}, options = {}) {
+    const submitted = await sendTask(peerId, { ...input, signal: options.signal });
+    let task = submitted?.task || submitted;
+    const taskId = String(task?.id || '');
+    if (!taskId) throw error('Remote peer returned no task id', 'A2A_INVALID_RESPONSE');
+    const maxWaitMs = Math.max(1_000, Math.min(600_000, Number(options.maxWaitMs) || 120_000));
+    const pollMs = Math.max(0, Math.min(15_000, Number(options.pollIntervalMs) || 1_500));
+    const deadline = now() + maxWaitMs;
+    while (!TERMINAL.has(String(task?.status?.state || '').toUpperCase())) {
+      if (options.signal?.aborted) {
+        try { await cancelTask(peerId, { tenantId: input.tenantId, taskId, idempotencyKey: String(input.idempotencyKey) + ':cancel' }); } catch { /* best effort */ }
+        throw options.signal.reason || error('Federated task cancelled', 'A2A_REMOTE_CANCELLED', 499);
+      }
+      if (now() >= deadline) throw error('Remote task exceeded its execution deadline', 'A2A_REMOTE_TASK_TIMEOUT', 504);
+      await wait(Math.min(pollMs, Math.max(0, deadline - now())), options.signal);
+      task = await getTask(peerId, { tenantId: input.tenantId, taskId, signal: options.signal });
+    }
+    const state = String(task?.status?.state || '').toUpperCase();
+    return { ok: state === 'TASK_STATE_COMPLETED', peerId: String(peerId), task, state, artifacts: Array.isArray(task?.artifacts) ? task.artifacts : [] };
+  }
+
+  function listPeers() {
+    return [...configured.values()].map((peer) => {
+      const agent = discovered.get(peer.id);
+      return { id: peer.id, configuredCapabilities: [...peer.capabilities], discovered: Boolean(agent), agent: agent ? { ...agent, capabilities: [...agent.capabilities] } : null };
+    });
+  }
+
+  return Object.freeze({ discoverPeer, discoverAll: (options = {}) => Promise.all([...configured.keys()].map((id) => discoverPeer(id, options))), listPeers, sendTask, getTask, cancelTask, runTask });
+}
