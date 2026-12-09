@@ -51,6 +51,11 @@ describe('software engineering specialist', () => {
       .toContain('software_engineering');
   });
 
+  it('routes orchestration and multi-agent swarm work to the supervisor capability', () => {
+    expect(selectCapabilities({ classification: 'SUPERVISOR', goal: 'Coordinate a multi-agent swarm and delegate parallel sub-tasks' }))
+      .toContain('supervisor');
+  });
+
   it('requires approval and verifiable least-privilege evidence for workspace checks', () => {
     const unsafe = verifyObjectiveDependencies({
       expectedSteps: [{ id: 'check', tool: 'workspace.run_check' }],
