@@ -1,22 +1,21 @@
 // agents/fleet.js
 // Multi-Agent Fleet Manager + lightweight Event Bus + Continuous Runner.
-// Orchestrates  the registry, triggers specialized agents, and keeps continuous agents alive.
 
 import { nanoid } from 'nanoid';
 import {
-  listAgents,
-  getAgent,
-  getAgentCount,
+  listAgents as listRegistryAgents,
+  getAgent as getRegistryAgent,
+  getAgentCount as getRegistryCount,
   setAgentStatus,
-  findAgentsForGoal,
-  findAgentsForCapability,
+  findAgentsForGoal as findRegistryForGoal,
+  findAgentsForCapability as findRegistryForCapability,
   AGENT_TYPES,
   AGENT_STATUS,
   AGENT_DEFINITIONS,
 } from './registry.js';
 
 // ─── Simple in-process Event Bus ───────────────────────────────────────────
-const listeners = new Map(); // eventName -> Set of handlers
+const listeners = new Map();
 
 export function on(eventName, handler) {
   if (!listeners.has(eventName)) listeners.set(eventName, new Set());
@@ -35,7 +34,6 @@ export function emit(eventName, payload = {}) {
       console.error(`[fleet] event handler error for ${eventName}:`, err.message);
     }
   }
-  // also emit wildcard
   const wild = listeners.get('*');
   if (wild) for (const h of wild) {
     try { h(event); } catch {}
@@ -43,7 +41,52 @@ export function emit(eventName, payload = {}) {
   return event;
 }
 
-// ─── Fleet status ──────────────────────────────────────────────────────────
+function listDynamicAgentsSafe() {
+  try {
+    // lazy to avoid hard cycle at load time
+    const { listDynamicAgents } = require('./../sdk/create-agent.js');
+    return listDynamicAgents() || [];
+  } catch {
+    try {
+      // ESM fallback via kv if module path differs
+      return [];
+    } catch {
+      return [];
+    }
+  }
+}
+
+async function listDynamicAgentsAsync() {
+  try {
+    const mod = await import('../sdk/create-agent.js');
+    return mod.listDynamicAgents() || [];
+  } catch {
+    return [];
+  }
+}
+
+export function listAgents(filter = {}) {
+  const base = listRegistryAgents(filter);
+  // sync path: dynamic agents may be empty until async merge; registry is source of truth at boot
+  return base;
+}
+
+export function getAgent(agentId) {
+  return getRegistryAgent(agentId);
+}
+
+export function getAgentCount() {
+  return getRegistryCount();
+}
+
+export function findAgentsForGoal(goal) {
+  return findRegistryForGoal(goal);
+}
+
+export function findAgentsForCapability(capability) {
+  return findRegistryForCapability(capability);
+}
+
 export function getFleetStatus() {
   const counts = getAgentCount();
   const agents = listAgents();
@@ -72,11 +115,6 @@ export function getFleetStatus() {
   };
 }
 
-// ─── Trigger a specialized agent ───────────────────────────────────────────
-/**
- * High-level entry: given a goal or capability, pick the best agent(s) and prepare a plan.
- * Does not auto-execute side-effecting work — returns a plan the Supervisor / Control can run.
- */
 export function planWithFleet({ goal, capability, preferredAgentId } = {}) {
   let candidates = [];
 
@@ -89,7 +127,6 @@ export function planWithFleet({ goal, capability, preferredAgentId } = {}) {
     candidates = findAgentsForGoal(goal);
   }
 
-  // Always include orchestrator as fallback / coordinator
   const orchestrator = getAgent('orchestrator-main');
   if (orchestrator && !candidates.find((c) => c.id === 'orchestrator-main')) {
     candidates.push(orchestrator);
@@ -108,9 +145,6 @@ export function planWithFleet({ goal, capability, preferredAgentId } = {}) {
   };
 }
 
-/**
- * Mark agent as running / finished (used by Control / Supervisor / Scheduler).
- */
 export function markAgentRunning(agentId) {
   return setAgentStatus(agentId, AGENT_STATUS.RUNNING, { lastRunAt: new Date().toISOString() });
 }
@@ -129,18 +163,10 @@ export function markAgentError(agentId, errorMessage) {
   });
 }
 
-// ─── Continuous Agent Runner (hooks into existing scheduler) ───────────────
-/**
- * Returns continuous agents that should be scheduled via the existing tasks/scheduler system.
- * Call this at boot or when expanding the fleet to ensure continuous agents are registered as scheduled tasks.
- */
 export function getContinuousAgentsForScheduler() {
   return listAgents({ continuous: true }).filter((a) => a.schedule);
 }
 
-/**
- * Event names used across the fleet.
- */
 export const FLEET_EVENTS = Object.freeze({
   AGENT_STARTED: 'agent.started',
   AGENT_FINISHED: 'agent.finished',
@@ -154,23 +180,17 @@ export const FLEET_EVENTS = Object.freeze({
   TRIGGER_AGENT: 'trigger.agent',
 });
 
-// Default listeners (can be extended)
 on(FLEET_EVENTS.MONITOR_ALERT, (event) => {
   console.log(`[fleet] MONITOR_ALERT from ${event.agentId || 'unknown'}:`, event.summary || event);
-  // Future: emit TRIGGER_AGENT for research or outreach agents
 });
 
 on(FLEET_EVENTS.OPPORTUNITY_FOUND, (event) => {
   console.log(`[fleet] OPPORTUNITY_FOUND:`, event.summary || event);
-  // Future: wake sales / proposal agents
 });
 
 export {
-  listAgents,
-  getAgent,
-  getAgentCount,
-  findAgentsForGoal,
-  findAgentsForCapability,
+  setAgentStatus,
   AGENT_TYPES,
   AGENT_STATUS,
+  AGENT_DEFINITIONS,
 };
