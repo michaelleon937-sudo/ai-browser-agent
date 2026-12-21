@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // agent/main.js
-// Top-level entrypoint. Boots the dashboard, scheduler, and optional browser session.
+// Top-level entrypoint. Boots the dashboard, scheduler, multi-agent fleet continuous agents, and optional browser session.
 import { ensureDirs, config } from '../config/index.js';
 import { migrate, closeDb } from '../database/index.js';
 import { startDashboard } from '../monitoring/dashboard.js';
@@ -11,10 +11,21 @@ import { installInboundEmailWebhook } from '../integrations/inbound-webhook.js';
 import { installCloudMailinOutboundEventsWebhook } from '../integrations/cloudmailin-events-webhook.js';
 import { processApprovedEmailReplies } from '../integrations/email-reply-workflow.js';
 import { runProductionIntelligenceSmoke } from '../scripts/production-intelligence-smoke.js';
+import { bootContinuousAgents } from '../agents/boot-continuous.js';
+import { getAgentCount } from '../agents/fleet.js';
 
 async function main() {
   ensureDirs();
   migrate();
+
+  // Multi-agent fleet: register continuous/passive agents as scheduled tasks
+  try {
+    const boot = bootContinuousAgents();
+    const counts = getAgentCount();
+    console.log(`[main] Multi-agent fleet ready: ${counts.total} agents (${counts.continuous} continuous, ${counts.active} active). Boot registered ${boot.registered} continuous tasks.`);
+  } catch (err) {
+    console.error('[main] fleet boot failed (non-fatal):', err?.message || err);
+  }
 
   const server = await startDashboard();
   installInboundEmailWebhook(server);
