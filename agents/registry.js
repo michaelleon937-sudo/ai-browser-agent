@@ -2,7 +2,7 @@
 // Multi-Agent Fleet Registry — single source of truth for all specialized and continuous agents.
 // Designed to scale to 90+ agents (Leo Gujis style) while remaining controllable via Control Layer + Supervisor.
 
-import { nanoid } from 'nanoid';
+import { EXTRA_AGENTS } from './definitions-extra.js';
 
 /** Agent types */
 export const AGENT_TYPES = Object.freeze({
@@ -23,9 +23,9 @@ export const AGENT_STATUS = Object.freeze({
 
 /**
  * Core specialized agent definitions.
- * Expand this list to reach 80–100 agents by adding domain-specific + client-specific monitors.
+ * Expanded with EXTRA_AGENTS to approach 80–100 agents.
  */
-export const AGENT_DEFINITIONS = [
+const CORE_AGENTS = [
   // ─── Core Active Agents ───────────────────────────────────────────────
   {
     id: 'browser-core',
@@ -108,7 +108,7 @@ export const AGENT_DEFINITIONS = [
     description: 'Continuously monitors industry news, competitors, market signals',
     capabilities: ['research'],
     tools: ['web_search', 'browser_open'],
-    schedule: '*/30 * * * *', // every 30 min
+    schedule: '*/30 * * * *',
     continuous: true,
     priority: 5,
   },
@@ -119,7 +119,7 @@ export const AGENT_DEFINITIONS = [
     description: 'Monitors client websites, mentions, support signals, churn risk',
     capabilities: ['research', 'crm', 'relationship'],
     tools: ['browser_open', 'web_search', 'classify_message'],
-    schedule: '0 */2 * * *', // every 2 hours
+    schedule: '0 */2 * * *',
     continuous: true,
     priority: 6,
   },
@@ -146,33 +146,26 @@ export const AGENT_DEFINITIONS = [
     priority: 6,
   },
 
-  // ─── Granular specialized agents (scale toward 90) ────────────────────
-  // Presentation specialists
+  // ─── Granular specialized agents ──────────────────────────────────────
   { id: 'pres-pitch', name: 'Pitch Deck Agent', type: AGENT_TYPES.ACTIVE, description: 'Creates investor/sales pitch decks', capabilities: ['creative', 'sales'], continuous: false, priority: 7 },
   { id: 'pres-report', name: 'Business Report Agent', type: AGENT_TYPES.ACTIVE, description: 'Generates structured business & market reports', capabilities: ['creative', 'research'], continuous: false, priority: 7 },
   { id: 'pres-social', name: 'Social Content Agent', type: AGENT_TYPES.ACTIVE, description: 'Social media graphics + copy packs', capabilities: ['creative'], continuous: false, priority: 6 },
-
-  // Financial specialists
   { id: 'fin-pricing', name: 'Pricing Strategy Agent', type: AGENT_TYPES.ACTIVE, description: 'Dynamic pricing & package recommendations', capabilities: ['sales'], continuous: false, priority: 7 },
   { id: 'fin-roi', name: 'ROI Calculator Agent', type: AGENT_TYPES.ACTIVE, description: 'ROI and value proposition modeling', capabilities: ['sales'], continuous: false, priority: 7 },
   { id: 'fin-cost', name: 'Cost Estimation Agent', type: AGENT_TYPES.ACTIVE, description: 'Project cost and margin estimation', capabilities: ['sales'], continuous: false, priority: 6 },
-
-  // Research specialists
   { id: 'res-market', name: 'Market Sizing Agent', type: AGENT_TYPES.ACTIVE, description: 'TAM/SAM/SOM and market analysis', capabilities: ['research'], continuous: false, priority: 7 },
   { id: 'res-persona', name: 'Buyer Persona Agent', type: AGENT_TYPES.ACTIVE, description: 'Builds detailed buyer personas', capabilities: ['research', 'crm'], continuous: false, priority: 6 },
   { id: 'res-seo', name: 'SEO Intelligence Agent', type: AGENT_TYPES.ACTIVE, description: 'Keyword, SERP, content gap analysis', capabilities: ['research', 'browser'], continuous: false, priority: 6 },
-
-  // Outreach specialists
   { id: 'out-linkedin', name: 'LinkedIn Outreach Agent', type: AGENT_TYPES.ACTIVE, description: 'LinkedIn message drafting & sequencing (approval-gated)', capabilities: ['relationship'], continuous: false, priority: 6 },
   { id: 'out-email', name: 'Email Sequence Agent', type: AGENT_TYPES.ACTIVE, description: 'Multi-step email sequences (draft only)', capabilities: ['relationship'], continuous: false, priority: 6 },
   { id: 'out-followup', name: 'Follow-up Cadence Agent', type: AGENT_TYPES.PASSIVE, description: 'Tracks and suggests timely follow-ups', capabilities: ['relationship', 'crm'], schedule: '0 9 * * *', continuous: true, priority: 5 },
-
-  // Continuous domain monitors (add more per industry/client to reach 90)
   { id: 'mon-tech-news', name: 'Tech News Monitor', type: AGENT_TYPES.CONTINUOUS, description: 'AI, SaaS, Cloud news radar', capabilities: ['research'], schedule: '*/45 * * * *', continuous: true, priority: 4 },
   { id: 'mon-design-trends', name: 'Design Trends Monitor', type: AGENT_TYPES.CONTINUOUS, description: 'UI/UX, branding, creative trends', capabilities: ['research', 'creative'], schedule: '0 */3 * * *', continuous: true, priority: 4 },
   { id: 'mon-africa-biz', name: 'Africa Business Opportunities Monitor', type: AGENT_TYPES.CONTINUOUS, description: 'East Africa / Tanzania business signals, tenders, partnerships', capabilities: ['research', 'sales'], schedule: '0 */4 * * *', continuous: true, priority: 6 },
   { id: 'mon-client-mentions', name: 'Client Mentions Monitor', type: AGENT_TYPES.CONTINUOUS, description: 'Brand & client mention tracking across web', capabilities: ['research', 'crm'], schedule: '0 */2 * * *', continuous: true, priority: 5 },
 ];
+
+export const AGENT_DEFINITIONS = [...CORE_AGENTS, ...EXTRA_AGENTS];
 
 // Runtime state store (in-memory + can be persisted to DB later)
 const runtimeState = new Map();
