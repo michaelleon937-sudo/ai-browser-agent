@@ -41,14 +41,15 @@ export {
   getDebate,
 } from './critique.js';
 
+import { suggestPathForGoal } from './handoff-graph.js';
+import { runDebateCycle } from './critique.js';
+import { setGoal, setConfidence } from './scratchpad.js';
+
 /**
  * High-level: prepare a swarm-aware plan for a goal.
  */
 export function planWithSwarm({ goal, journeyId, confidence = 0.6 } = {}) {
-  const { suggestPathForGoal, buildHandoffPath } = require('./handoff-graph.js');
   const path = suggestPathForGoal(goal || '');
-  const { runDebateCycle } = require('./critique.js');
-  const { setGoal, setConfidence } = require('./scratchpad.js');
 
   if (journeyId) {
     setGoal(journeyId, goal);
