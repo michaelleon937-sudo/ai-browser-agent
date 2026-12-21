@@ -19,6 +19,8 @@ import { businessGrowthTools } from '../integrations/business-growth.js';
 import { composioTools } from './tools/composio.js';
 import { fleetTools } from './tools/fleet.js';
 import { swarmTools } from './tools/swarm.js';
+import { observabilityTools } from './tools/observability.js';
+import { domainTools } from './tools/domain.js';
 import { invokeControlTool } from './invoke.js';
 import { clientRevenueIntelligenceTools } from '../integrations/client-revenue-intelligence.js';
 
@@ -36,6 +38,8 @@ const TOOLS = {
   ...clientRevenueIntelligenceTools,
   ...fleetTools,
   ...swarmTools,
+  ...observabilityTools,
+  ...domainTools,
 };
 
 export function listRegisteredTools() { return Object.keys(TOOLS); }
