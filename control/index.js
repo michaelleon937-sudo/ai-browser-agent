@@ -17,6 +17,7 @@ import { creativeEngineTools } from './tools/creative-engine.js';
 import { supervisorTools } from './tools/supervisor.js';
 import { businessGrowthTools } from '../integrations/business-growth.js';
 import { composioTools } from './tools/composio.js';
+import { fleetTools } from './tools/fleet.js';
 import { invokeControlTool } from './invoke.js';
 import { clientRevenueIntelligenceTools } from '../integrations/client-revenue-intelligence.js';
 
@@ -32,6 +33,7 @@ const TOOLS = {
   ...businessGrowthTools,
   ...composioTools,
   ...clientRevenueIntelligenceTools,
+  ...fleetTools,
 };
 
 export function listRegisteredTools() { return Object.keys(TOOLS); }
