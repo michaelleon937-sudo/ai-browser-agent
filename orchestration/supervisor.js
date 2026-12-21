@@ -2,7 +2,7 @@
 // Thin production supervisor: classifies, plans, selects capabilities,
 // executes via existing modules, applies bounded repair, gates approval,
 // prepares delivery, updates memory signals, recommends next action.
-// Now enriched with Multi-Agent Fleet assignments.
+// Enriched with Multi-Agent Fleet + Swarm Intelligence + Learning.
 
 import { nanoid } from 'nanoid';
 import { classifyInboundMessage } from '../integrations/message-classification.js';
@@ -23,7 +23,7 @@ import {
   incrementAttempt,
   setState as setRepairState,
 } from '../control/repair.js';
-import { enrichPlanWithFleet, notifyFleetAfterCapability } from './fleet-bridge.js';
+import { enrichPlanWithFleet, notifyFleetAfterCapability, recordJourneyLearning } from './fleet-bridge.js';
 
 export const SUPERVISOR_STATES = Object.freeze({
   RECEIVED: 'RECEIVED',
@@ -50,9 +50,9 @@ function auditPush(trail, event, detail = {}) {
 }
 
 /**
- * Build an execution plan from classification + capability selection + fleet agents.
+ * Build an execution plan from classification + capability selection + fleet + swarm.
  */
-export function createExecutionPlan({ classification, extracted, goal } = {}) {
+export function createExecutionPlan({ classification, extracted, goal, journeyId } = {}) {
   const capabilities = selectCapabilities({
     classification: classification?.classification,
     requestedService: extracted?.requestedService || classification?.extracted?.requestedService,
@@ -73,13 +73,9 @@ export function createExecutionPlan({ classification, extracted, goal } = {}) {
     goal,
     createdAt: new Date().toISOString(),
   };
-  // Multi-agent fleet enrichment
-  return enrichPlanWithFleet(basePlan, { goal, classification });
+  return enrichPlanWithFleet(basePlan, { goal, classification, journeyId });
 }
 
-/**
- * Execute one capability step using real modules where available.
- */
 export async function executeCapabilityStep(step, context, executors = {}) {
   const name = step.capability;
   if (typeof executors[name] === 'function') {
@@ -198,6 +194,7 @@ export async function runAutonomousJourney(input = {}, options = {}) {
   if (input.objectiveDriven === true || input.objective) return runObjective(input, options);
   const audit = [];
   const journeyId = nanoid(12);
+  const startedAt = Date.now();
   let state = SUPERVISOR_STATES.RECEIVED;
   auditPush(audit, 'journey.received', { journeyId });
 
@@ -215,6 +212,7 @@ export async function runAutonomousJourney(input = {}, options = {}) {
     classification,
     extracted,
     goal: input.goal || body,
+    journeyId,
   });
   state = SUPERVISOR_STATES.PLANNED;
   auditPush(audit, 'journey.planned', {
@@ -222,6 +220,7 @@ export async function runAutonomousJourney(input = {}, options = {}) {
     capabilities: plan.capabilities,
     lifecyclePath: plan.lifecyclePath,
     fleetPrimary: plan.fleet?.primaryAgent?.id || null,
+    swarmDecision: plan.swarm?.debate?.decision || null,
   });
 
   const context = {
@@ -233,6 +232,7 @@ export async function runAutonomousJourney(input = {}, options = {}) {
     subject,
     websiteProject: null,
     creativeProject: null,
+    strategies: plan.strategies,
   };
 
   const stepResults = [];
@@ -279,6 +279,15 @@ export async function runAutonomousJourney(input = {}, options = {}) {
         classification: classification.classification,
         requestedService: extracted.requestedService,
         unresolvedQuestions: extracted.explicitQuestions || [],
+      });
+      recordJourneyLearning({
+        journeyId,
+        goal: input.goal || body,
+        classification,
+        plan,
+        success: false,
+        score: 0.2,
+        durationMs: Date.now() - startedAt,
       });
       return {
         ok: false,
@@ -334,6 +343,17 @@ export async function runAutonomousJourney(input = {}, options = {}) {
 
   auditPush(audit, 'journey.finished', { state });
 
+  // Learning: store trajectory for successful / completed-ish journeys
+  recordJourneyLearning({
+    journeyId,
+    goal: input.goal || body,
+    classification,
+    plan,
+    success: state === SUPERVISOR_STATES.COMPLETED || state === SUPERVISOR_STATES.AWAITING_APPROVAL || state === SUPERVISOR_STATES.DELIVERY_PREPARED,
+    score: state === SUPERVISOR_STATES.COMPLETED ? 0.95 : 0.7,
+    durationMs: Date.now() - startedAt,
+  });
+
   return {
     ok: true,
     journeyId,
@@ -357,6 +377,7 @@ export async function runAutonomousJourney(input = {}, options = {}) {
         classification: classification.classification,
         capabilities: plan.capabilities,
         fleetPrimary: plan.fleet?.primaryAgent?.id || null,
+        swarmDecision: plan.swarm?.debate?.decision || null,
       },
       confidence: 'CONFIRMED_BY_SYSTEM',
     },
@@ -376,6 +397,8 @@ export function commandCenterQuestions() {
     'What should the agent do next?',
     'What is the fleet health status?',
     'Which continuous agents are active?',
+    'What did the swarm critique last decide?',
+    'Which strategies are winning?',
   ];
 }
 
