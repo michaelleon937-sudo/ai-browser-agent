@@ -11,6 +11,11 @@ import {
   FLEET_EVENTS,
   emit,
 } from '../../agents/fleet.js';
+import { getFleetIntelligence, runFleetHealthCheck, runFleetEvaluation } from '../../agents/health.js';
+import { getSecondBrainSnapshot, getRecentSignals, recordSignal } from '../../agents/memory.js';
+import { runContinuousAgentTick } from '../../agents/cloudflare-continuous.js';
+import { bootContinuousAgents } from '../../agents/boot-continuous.js';
+import { recommendAgentsForObjective } from '../../orchestration/fleet-bridge.js';
 
 export const fleetTools = {
   async 'fleet.status'(args = {}) {
@@ -77,5 +82,48 @@ export const fleetTools = {
         status: a.status,
       })),
     };
+  },
+
+  async 'fleet.boot'(args = {}) {
+    const result = bootContinuousAgents({ timezone: args.timezone });
+    return { ok: true, ...result };
+  },
+
+  async 'fleet.health'(args = {}) {
+    const report = runFleetHealthCheck();
+    return { ok: true, report };
+  },
+
+  async 'fleet.evaluate'(args = {}) {
+    const evaluation = runFleetEvaluation({ limit: args.limit || 20 });
+    return { ok: true, evaluation };
+  },
+
+  async 'fleet.intelligence'(args = {}) {
+    return { ok: true, ...getFleetIntelligence() };
+  },
+
+  async 'fleet.memory'(args = {}) {
+    return {
+      ok: true,
+      secondBrain: getSecondBrainSnapshot(),
+      recentSignals: getRecentSignals({ type: args.type, limit: args.limit || 20 }),
+    };
+  },
+
+  async 'fleet.tick'(args = {}) {
+    const agentId = args.agentId || args.id;
+    if (!agentId) {
+      const err = new Error('agentId required');
+      err.status = 400;
+      throw err;
+    }
+    const result = await runContinuousAgentTick(agentId, args.context || {});
+    return { ok: result.ok, ...result };
+  },
+
+  async 'fleet.recommend'(args = {}) {
+    const recommendation = recommendAgentsForObjective(args.goal || args.objective || '');
+    return { ok: true, recommendation };
   },
 };
