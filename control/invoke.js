@@ -27,6 +27,11 @@ import { clientDeliveryTools } from './tools/client-delivery.js';
 import { websiteEngineTools } from './tools/website-engine.js';
 import { creativeEngineTools } from './tools/creative-engine.js';
 import { supervisorTools } from './tools/supervisor.js';
+import { fleetTools } from './tools/fleet.js';
+import { swarmTools } from './tools/swarm.js';
+import { observabilityTools } from './tools/observability.js';
+import { domainTools } from './tools/domain.js';
+import { safetyMiracleTools } from './tools/safety-miracle.js';
 import { businessGrowthTools } from '../integrations/business-growth.js';
 import { deepBusinessAutopilotTools } from '../integrations/deep-business-autopilot.js';
 import { clientRevenueIntelligenceTools } from '../integrations/client-revenue-intelligence.js';
@@ -50,7 +55,16 @@ const TOOLS = {
   ...businessGrowthTools,
   ...deepBusinessAutopilotTools,
   ...clientRevenueIntelligenceTools,
+  ...fleetTools,
+  ...swarmTools,
+  ...observabilityTools,
+  ...domainTools,
+  ...safetyMiracleTools,
 };
+
+export function listInvocableTools() {
+  return Object.keys(TOOLS);
+}
 
 async function runTool(toolName, args, ctx) {
   if (isForbiddenTool(toolName) || !TOOLS[toolName]) {
