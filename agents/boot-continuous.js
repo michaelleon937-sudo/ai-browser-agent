@@ -1,33 +1,53 @@
 // agents/boot-continuous.js
-// Registers every continuous/passive agent that has a cron schedule as a real
-// scheduled task so the existing scheduler keeps them alive (Leo-style passive fleet).
+// Idempotently registers scheduled fleet agents in the durable task store.
 
 import { tasks } from '../database/index.js';
 import { computeNextRun } from '../scheduler/index.js';
-import { getContinuousAgentsForScheduler, listAgents, setAgentStatus, AGENT_STATUS } from './fleet.js';
+import { getContinuousAgentsForScheduler, setAgentStatus, AGENT_STATUS } from './fleet.js';
 import { config } from '../config/index.js';
 
-const FLEET_TASK_PREFIX = 'fleet:';
+function readMetadata(task) {
+  if (task?.metadata && typeof task.metadata === 'object') return task.metadata;
+  if (typeof task?.metadata_json === 'string') {
+    try { return JSON.parse(task.metadata_json) || {}; } catch { return {}; }
+  }
+  return {};
+}
 
-/**
- * Ensure every continuous agent with a schedule exists as a task.
- * Idempotent — safe to call on every boot.
- */
+function getFleetTasks() {
+  return tasks.list({ limit: 1000 }).filter((task) => Boolean(readMetadata(task).fleetAgentId));
+}
+
 export function bootContinuousAgents({ timezone } = {}) {
   const tz = timezone || config.scheduler?.defaultTimezone || 'Africa/Dar_es_Salaam';
   const continuous = getContinuousAgentsForScheduler();
-  const results = [];
+  const existing = getFleetTasks().sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+  const byAgent = new Map();
+  let duplicatesDisabled = 0;
 
+  for (const task of existing) {
+    const metadata = readMetadata(task);
+    const agentId = metadata.fleetAgentId;
+    if (!agentId) continue;
+    if (!byAgent.has(agentId)) {
+      byAgent.set(agentId, task);
+      continue;
+    }
+    if (task.status !== 'running' && !metadata.fleetDisabledDuplicateOf) {
+      const keeper = byAgent.get(agentId);
+      tasks.update(task.id, {
+        cronExpression: null,
+        nextRunAt: null,
+        metadata: { ...metadata, fleetDisabledDuplicateOf: keeper.id },
+      });
+      duplicatesDisabled += 1;
+    }
+  }
+
+  const results = [];
   for (const agent of continuous) {
     if (!agent.schedule) continue;
-
-    const taskId = `${FLEET_TASK_PREFIX}${agent.id}`;
-    let task = tasks.get(taskId);
-
-    const goal = `Continuous agent: ${agent.name}. ${agent.description || ''}. ` +
-      `Agent ID: ${agent.id}. Capabilities: ${(agent.capabilities || []).join(', ')}. ` +
-      `Run monitoring / passive work for this agent and emit fleet events when signals are found.`;
-
+    const goal = `Continuous agent: ${agent.name}. ${agent.description || ''}. Agent ID: ${agent.id}. Capabilities: ${(agent.capabilities || []).join(', ')}. Research and monitor using the available browser/search tools, persist evidence-backed signals, and never perform external side effects without approval.`;
     const metadata = {
       fleetAgentId: agent.id,
       fleetAgentType: agent.type,
@@ -35,80 +55,60 @@ export function bootContinuousAgents({ timezone } = {}) {
       priority: agent.priority || 5,
       source: 'agents/boot-continuous',
     };
+    const next = computeNextRun(agent.schedule, tz);
+    const existingTask = byAgent.get(agent.id);
 
-    if (!task) {
-      // Create with a stable id by direct insert pattern used elsewhere
-      const now = new Date().toISOString();
-      const next = computeNextRun(agent.schedule, tz);
-      try {
-        // tasks.create always generates nanoid; we need stable id → use raw insert via update path after create + rename is messy.
-        // Instead create then immediately ensure metadata, and keep a mapping.
+    try {
+      let task;
+      if (!existingTask) {
         task = tasks.create({
           name: `[Fleet] ${agent.name}`,
           goal,
           cronExpression: agent.schedule,
           timezone: tz,
-          metadata: { ...metadata, desiredStableId: taskId },
+          metadata,
         });
-        // Store mapping so we can find it next boot
-        const map = getFleetTaskMap();
-        map[agent.id] = task.id;
-        setFleetTaskMap(map);
         if (next) tasks.setNextRun(task.id, next);
+        byAgent.set(agent.id, task);
         results.push({ agentId: agent.id, taskId: task.id, action: 'created', nextRunAt: next });
-      } catch (err) {
-        results.push({ agentId: agent.id, action: 'error', error: err.message });
+      } else {
+        task = tasks.update(existingTask.id, {
+          name: `[Fleet] ${agent.name}`,
+          goal,
+          cronExpression: agent.schedule,
+          timezone: tz,
+          nextRunAt: next,
+          metadata,
+        });
+        results.push({ agentId: agent.id, taskId: existingTask.id, action: 'refreshed', nextRunAt: next });
       }
-    } else {
-      // Refresh schedule / goal if changed
-      const next = computeNextRun(agent.schedule, tz);
-      tasks.update(task.id, {
-        name: `[Fleet] ${agent.name}`,
-        goal,
-        cronExpression: agent.schedule,
-        timezone: tz,
-        nextRunAt: next,
-        metadata,
-      });
-      results.push({ agentId: agent.id, taskId: task.id, action: 'refreshed', nextRunAt: next });
+      setAgentStatus(agent.id, AGENT_STATUS.IDLE);
+    } catch (err) {
+      results.push({ agentId: agent.id, action: 'error', error: err?.message || String(err) });
     }
-
-    setAgentStatus(agent.id, AGENT_STATUS.IDLE);
   }
 
   return {
-    ok: true,
-    registered: results.length,
+    ok: results.every((item) => item.action !== 'error'),
+    registered: results.filter((item) => item.action !== 'error').length,
+    duplicatesDisabled,
     results,
     totalContinuous: continuous.length,
   };
 }
 
-function getFleetTaskMap() {
-  try {
-    const { kv } = require('../database/index.js');
-    return kv.get('fleet:task-map') || {};
-  } catch {
-    return {};
-  }
-}
-
-function setFleetTaskMap(map) {
-  try {
-    const { kv } = require('../database/index.js');
-    kv.set('fleet:task-map', map);
-  } catch {}
-}
-
-/**
- * Resolve the task id that belongs to a fleet continuous agent.
- */
 export function getTaskIdForFleetAgent(agentId) {
-  const map = getFleetTaskMap();
-  return map[agentId] || null;
+  const task = getFleetTasks().find((item) => readMetadata(item).fleetAgentId === agentId && !readMetadata(item).fleetDisabledDuplicateOf);
+  return task?.id || null;
 }
 
 export function listBootedFleetTasks() {
-  const map = getFleetTaskMap();
-  return Object.entries(map).map(([agentId, taskId]) => ({ agentId, taskId }));
+  const seen = new Set();
+  return getFleetTasks().flatMap((task) => {
+    const metadata = readMetadata(task);
+    const agentId = metadata.fleetAgentId;
+    if (!agentId || metadata.fleetDisabledDuplicateOf || seen.has(agentId)) return [];
+    seen.add(agentId);
+    return [{ agentId, taskId: task.id, schedule: task.cron_expression || null, status: task.status }];
+  });
 }

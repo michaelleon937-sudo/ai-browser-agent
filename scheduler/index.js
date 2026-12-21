@@ -58,14 +58,26 @@ async function runDueTask(task) {
   const next = computeNextRun(task.cron_expression, task.timezone);
   tasks.setNextRun(task.id, next);
 
-
   if (task.status === 'running') {
     console.warn(`[scheduler] skipping ${task.name}: previous run still in progress`);
     return;
   }
 
-
+  let metadata = {};
+  try { metadata = typeof task.metadata_json === 'string' ? JSON.parse(task.metadata_json) : (task.metadata || {}); } catch { metadata = {}; }
   console.log(`[scheduler] running due task: ${task.name} (${task.id})`);
+
+  if (metadata.fleetAgentId) {
+    const { runContinuousAgentTick } = await import('../agents/cloudflare-continuous.js');
+    runContinuousAgentTick(metadata.fleetAgentId, { scheduledTaskId: task.id }).then((result) => {
+      if (!result?.ok) notify({ level: 'error', subject: `Fleet task failed: ${task.name}`, body: result?.error || 'Continuous agent returned a failed result.' });
+    }).catch((err) => {
+      console.error(`[scheduler] fleet tick crashed for ${task.id}:`, err);
+      notify({ level: 'error', subject: `Fleet scheduler error: ${task.name}`, body: err?.message || String(err) });
+    });
+    return;
+  }
+
   runAgent({ taskId: task.id }).catch((err) => {
     console.error(`[scheduler] runAgent crashed for ${task.id}:`, err);
   });

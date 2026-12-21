@@ -3,6 +3,7 @@
 // Designed to scale to 90+ agents (Leo Gujis style) while remaining controllable via Control Layer + Supervisor.
 
 import { EXTRA_AGENTS } from './definitions-extra.js';
+import { kv } from '../database/index.js';
 
 /** Agent types */
 export const AGENT_TYPES = Object.freeze({
@@ -167,18 +168,36 @@ const CORE_AGENTS = [
 
 export const AGENT_DEFINITIONS = [...CORE_AGENTS, ...EXTRA_AGENTS];
 
-// Runtime state store (in-memory + can be persisted to DB later)
+// Runtime state is cached in-process and persisted across restarts in SQLite KV.
 const runtimeState = new Map();
+const RUNTIME_PREFIX = 'fleet:runtime:';
+
+function persistRuntime(agentId, runtime) {
+  try {
+    kv.set(`${RUNTIME_PREFIX}${agentId}`, {
+      status: runtime.status,
+      lastRunAt: runtime.lastRunAt,
+      errorCount: runtime.errorCount,
+      runsTotal: runtime.runsTotal,
+      consecutiveFailures: runtime.consecutiveFailures,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.warn(`[fleet] runtime state persistence unavailable for ${agentId}:`, err?.message || err);
+  }
+}
 
 function ensureRuntime(agentId) {
   if (!runtimeState.has(agentId)) {
+    let persisted = {};
+    try { persisted = kv.get(`${RUNTIME_PREFIX}${agentId}`) || {}; } catch { /* DB may not be initialized yet */ }
     runtimeState.set(agentId, {
-      status: AGENT_STATUS.IDLE,
-      lastRunAt: null,
+      status: persisted.status || AGENT_STATUS.IDLE,
+      lastRunAt: persisted.lastRunAt || null,
       lastResult: null,
-      errorCount: 0,
-      runsTotal: 0,
-      consecutiveFailures: 0,
+      errorCount: Number(persisted.errorCount) || 0,
+      runsTotal: Number(persisted.runsTotal) || 0,
+      consecutiveFailures: Number(persisted.consecutiveFailures) || 0,
     });
   }
   return runtimeState.get(agentId);
@@ -235,6 +254,7 @@ export function setAgentStatus(agentId, status, extra = {}) {
     rt.consecutiveFailures = 0;
   }
   if (status === AGENT_STATUS.RUNNING) rt.runsTotal += 1;
+  persistRuntime(agentId, rt);
   return rt;
 }
 
