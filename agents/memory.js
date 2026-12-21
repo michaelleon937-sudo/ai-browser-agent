@@ -2,15 +2,12 @@
 // Long-term memory for the multi-agent fleet ("second brain").
 // Uses existing kv_store + client_memory tables. Agents read/write shared context.
 
-import { kv } from '../database/index.js';
+import { kv, getDb } from '../database/index.js';
 import { nanoid } from 'nanoid';
 
 const GLOBAL_PREFIX = 'fleet:memory:';
 const AGENT_PREFIX = 'fleet:agent-memory:';
 
-/**
- * Global fleet memory (shared across all agents).
- */
 export const globalMemory = {
   get(key) {
     return kv.get(`${GLOBAL_PREFIX}${key}`);
@@ -28,14 +25,10 @@ export const globalMemory = {
     kv.delete(`${GLOBAL_PREFIX}${key}`);
   },
   listKeys() {
-    // kv has no list; callers should use known keys or agent-specific namespaces
     return [];
   },
 };
 
-/**
- * Per-agent private memory.
- */
 export function agentMemory(agentId) {
   const prefix = `${AGENT_PREFIX}${agentId}:`;
   return {
@@ -56,27 +49,21 @@ export function agentMemory(agentId) {
   };
 }
 
-/**
- * Record a signal from a continuous/monitor agent so other agents can react.
- */
 export function recordSignal({ agentId, type, summary, data = {}, severity = 'info' }) {
   const id = nanoid(10);
   const signal = {
     id,
     agentId,
-    type, // e.g. news, client, competitor, opportunity, health
+    type,
     summary,
     data,
     severity,
     at: new Date().toISOString(),
   };
 
-  // Append to recent signals ring buffer (last 200)
   const recent = globalMemory.get('recent-signals') || { items: [] };
-  recent.items = [signal, ...(recent.items || [])].slice(0, 200);
-  globalMemory.set('recent-signals', recent.items);
-
-  // Also store last signal per type
+  const items = Array.isArray(recent.items) ? recent.items : Array.isArray(recent) ? recent : [];
+  globalMemory.set('recent-signals', [signal, ...items].slice(0, 200));
   globalMemory.set(`last-signal:${type}`, signal);
 
   return signal;
@@ -90,13 +77,8 @@ export function getRecentSignals({ type, limit = 20 } = {}) {
   return items.slice(0, limit);
 }
 
-/**
- * Client / prospect context for the second-brain effect.
- */
 export function rememberClientFact({ companyId, contactId, prospectId, key, value, source = 'fleet', confidence = 'INFERRED' }) {
-  // Prefer structured client_memory table when ids present; fall back to kv
   try {
-    const { getDb } = require('../database/index.js');
     const id = nanoid(12);
     const now = new Date().toISOString();
     getDb().prepare(`
@@ -112,7 +94,6 @@ export function rememberClientFact({ companyId, contactId, prospectId, key, valu
 
 export function getClientFacts({ companyId, prospectId, limit = 50 } = {}) {
   try {
-    const { getDb } = require('../database/index.js');
     if (companyId) {
       return getDb().prepare('SELECT * FROM client_memory WHERE company_id = ? ORDER BY updated_at DESC LIMIT ?').all(companyId, limit);
     }
@@ -123,9 +104,6 @@ export function getClientFacts({ companyId, prospectId, limit = 50 } = {}) {
   return [];
 }
 
-/**
- * Snapshot of "second brain" state for orchestrator / health agent.
- */
 export function getSecondBrainSnapshot() {
   return {
     recentSignals: getRecentSignals({ limit: 15 }),
