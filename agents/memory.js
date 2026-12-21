@@ -1,102 +1,66 @@
 // agents/memory.js
-// Long-term memory for the multi-agent fleet ("second brain").
-// Uses existing kv_store + client_memory tables. Agents read/write shared context.
+// Durable long-term memory for the multi-agent fleet (second brain).
 
-import { kv } from '../database/index.js';
+import { kv, getDb } from '../database/index.js';
 import { nanoid } from 'nanoid';
 
 const GLOBAL_PREFIX = 'fleet:memory:';
 const AGENT_PREFIX = 'fleet:agent-memory:';
 
-/**
- * Global fleet memory (shared across all agents).
- */
 export const globalMemory = {
   get(key) {
-    return kv.get(`${GLOBAL_PREFIX}${key}`);
+    const stored = kv.get(`${GLOBAL_PREFIX}${key}`);
+    if (stored && typeof stored === 'object' && Object.prototype.hasOwnProperty.call(stored, 'value') && Object.prototype.hasOwnProperty.call(stored, 'updatedAt')) {
+      return stored.value;
+    }
+    return stored;
   },
   set(key, value, meta = {}) {
-    const existing = this.get(key) || {};
+    const existing = kv.get(`${GLOBAL_PREFIX}${key}`);
+    const existingValue = existing && typeof existing === 'object' && Object.prototype.hasOwnProperty.call(existing, 'value') ? existing.value : existing;
     kv.set(`${GLOBAL_PREFIX}${key}`, {
       value,
       updatedAt: new Date().toISOString(),
       ...meta,
-      previous: existing.value !== undefined ? { value: existing.value, at: existing.updatedAt } : undefined,
+      previous: existingValue !== undefined ? { value: existingValue, at: existing?.updatedAt || null } : undefined,
     });
   },
-  delete(key) {
-    kv.delete(`${GLOBAL_PREFIX}${key}`);
-  },
-  listKeys() {
-    // kv has no list; callers should use known keys or agent-specific namespaces
-    return [];
-  },
+  delete(key) { kv.delete(`${GLOBAL_PREFIX}${key}`); },
+  listKeys() { return []; },
 };
 
-/**
- * Per-agent private memory.
- */
 export function agentMemory(agentId) {
   const prefix = `${AGENT_PREFIX}${agentId}:`;
   return {
     get(key) {
-      return kv.get(`${prefix}${key}`);
+      const stored = kv.get(`${prefix}${key}`);
+      return stored && typeof stored === 'object' && Object.prototype.hasOwnProperty.call(stored, 'value') && Object.prototype.hasOwnProperty.call(stored, 'updatedAt') ? stored.value : stored;
     },
     set(key, value, meta = {}) {
-      kv.set(`${prefix}${key}`, {
-        value,
-        updatedAt: new Date().toISOString(),
-        agentId,
-        ...meta,
-      });
+      kv.set(`${prefix}${key}`, { value, updatedAt: new Date().toISOString(), agentId, ...meta });
     },
-    delete(key) {
-      kv.delete(`${prefix}${key}`);
-    },
+    delete(key) { kv.delete(`${prefix}${key}`); },
   };
 }
 
-/**
- * Record a signal from a continuous/monitor agent so other agents can react.
- */
 export function recordSignal({ agentId, type, summary, data = {}, severity = 'info' }) {
-  const id = nanoid(10);
-  const signal = {
-    id,
-    agentId,
-    type, // e.g. news, client, competitor, opportunity, health
-    summary,
-    data,
-    severity,
-    at: new Date().toISOString(),
-  };
-
-  // Append to recent signals ring buffer (last 200)
-  const recent = globalMemory.get('recent-signals') || { items: [] };
-  recent.items = [signal, ...(recent.items || [])].slice(0, 200);
-  globalMemory.set('recent-signals', recent.items);
-
-  // Also store last signal per type
+  const signal = { id: nanoid(10), agentId, type, summary, data, severity, at: new Date().toISOString() };
+  const recent = globalMemory.get('recent-signals');
+  const items = Array.isArray(recent) ? recent : [];
+  globalMemory.set('recent-signals', [signal, ...items].slice(0, 200));
   globalMemory.set(`last-signal:${type}`, signal);
-
   return signal;
 }
 
 export function getRecentSignals({ type, limit = 20 } = {}) {
-  const recent = globalMemory.get('recent-signals') || { items: [] };
-  let items = recent.items || recent || [];
+  let items = globalMemory.get('recent-signals') || [];
   if (!Array.isArray(items)) items = [];
-  if (type) items = items.filter((s) => s.type === type);
-  return items.slice(0, limit);
+  if (type) items = items.filter((signal) => signal.type === type);
+  return items.slice(0, Math.max(0, Number(limit) || 0));
 }
 
-/**
- * Client / prospect context for the second-brain effect.
- */
 export function rememberClientFact({ companyId, contactId, prospectId, key, value, source = 'fleet', confidence = 'INFERRED' }) {
-  // Prefer structured client_memory table when ids present; fall back to kv
   try {
-    const { getDb } = require('../database/index.js');
     const id = nanoid(12);
     const now = new Date().toISOString();
     getDb().prepare(`
@@ -106,26 +70,18 @@ export function rememberClientFact({ companyId, contactId, prospectId, key, valu
     return { id, key, value };
   } catch {
     globalMemory.set(`client-fact:${companyId || prospectId || 'unknown'}:${key}`, { value, source, confidence });
-    return { key, value };
+    return { key, value, storedIn: 'kv' };
   }
 }
 
 export function getClientFacts({ companyId, prospectId, limit = 50 } = {}) {
   try {
-    const { getDb } = require('../database/index.js');
-    if (companyId) {
-      return getDb().prepare('SELECT * FROM client_memory WHERE company_id = ? ORDER BY updated_at DESC LIMIT ?').all(companyId, limit);
-    }
-    if (prospectId) {
-      return getDb().prepare('SELECT * FROM client_memory WHERE prospect_id = ? ORDER BY updated_at DESC LIMIT ?').all(prospectId, limit);
-    }
-  } catch {}
+    if (companyId) return getDb().prepare('SELECT * FROM client_memory WHERE company_id = ? ORDER BY updated_at DESC LIMIT ?').all(companyId, limit);
+    if (prospectId) return getDb().prepare('SELECT * FROM client_memory WHERE prospect_id = ? ORDER BY updated_at DESC LIMIT ?').all(prospectId, limit);
+  } catch { /* older databases fall back to the KV-backed second brain */ }
   return [];
 }
 
-/**
- * Snapshot of "second brain" state for orchestrator / health agent.
- */
 export function getSecondBrainSnapshot() {
   return {
     recentSignals: getRecentSignals({ limit: 15 }),
