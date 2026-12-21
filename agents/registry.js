@@ -2,25 +2,11 @@
 // Multi-Agent Fleet Registry — single source of truth for all specialized and continuous agents.
 // Designed to scale to 90+ agents (Leo Gujis style) while remaining controllable via Control Layer + Supervisor.
 
+import { AGENT_TYPES, AGENT_STATUS } from './constants.js';
 import { EXTRA_AGENTS } from './definitions-extra.js';
 import { kv } from '../database/index.js';
 
-/** Agent types */
-export const AGENT_TYPES = Object.freeze({
-  ACTIVE: 'active',           // runs on demand / task
-  CONTINUOUS: 'continuous',   // always-on background (monitoring, news, clients)
-  PASSIVE: 'passive',         // scheduled / event-triggered, low frequency
-  ORCHESTRATOR: 'orchestrator', // manages other agents
-});
-
-/** Agent status */
-export const AGENT_STATUS = Object.freeze({
-  IDLE: 'idle',
-  RUNNING: 'running',
-  PAUSED: 'paused',
-  ERROR: 'error',
-  DISABLED: 'disabled',
-});
+export { AGENT_TYPES, AGENT_STATUS };
 
 /**
  * Core specialized agent definitions.

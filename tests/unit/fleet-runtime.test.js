@@ -41,6 +41,7 @@ import { bootContinuousAgents, getTaskIdForFleetAgent, listBootedFleetTasks } fr
 import { recordSignal, getRecentSignals } from '../../agents/memory.js';
 import { MCP_TOOL_DEFINITIONS } from '../../mcp/tools.js';
 import { isAllowedTool } from '../../control/policy.js';
+import { AGENT_TYPES, getAgentCount, setAgentStatus } from '../../agents/registry.js';
 
 describe('multi-agent fleet runtime', () => {
   beforeEach(() => {
@@ -79,6 +80,20 @@ describe('multi-agent fleet runtime', () => {
     const recent = getRecentSignals({ type: 'news', limit: 10 });
     expect(recent).toHaveLength(2);
     expect(recent[0].summary).toBe('Second signal');
+  });
+
+  it('persists fleet runtime counters in the durable KV store', () => {
+    setAgentStatus('mon-test-news', 'running', { lastRunAt: '2026-12-21T16:00:00.000Z' });
+    expect(state.kv.get('fleet:runtime:mon-test-news')).toMatchObject({
+      status: 'running',
+      runsTotal: 1,
+      lastRunAt: '2026-12-21T16:00:00.000Z',
+    });
+  });
+
+  it('loads the expanded agent registry without a circular import', () => {
+    expect(AGENT_TYPES.CONTINUOUS).toBe('continuous');
+    expect(getAgentCount().total).toBeGreaterThanOrEqual(90);
   });
 
   it('exposes every fleet Control tool through MCP with an allowed mapping', () => {
