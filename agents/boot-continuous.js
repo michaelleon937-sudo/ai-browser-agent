@@ -2,12 +2,27 @@
 // Registers every continuous/passive agent that has a cron schedule as a real
 // scheduled task so the existing scheduler keeps them alive (Leo-style passive fleet).
 
-import { tasks } from '../database/index.js';
+import { tasks, kv } from '../database/index.js';
 import { computeNextRun } from '../scheduler/index.js';
-import { getContinuousAgentsForScheduler, listAgents, setAgentStatus, AGENT_STATUS } from './fleet.js';
+import { getContinuousAgentsForScheduler, setAgentStatus, AGENT_STATUS } from './fleet.js';
 import { config } from '../config/index.js';
 
 const FLEET_TASK_PREFIX = 'fleet:';
+const TASK_MAP_KEY = 'fleet:task-map';
+
+function getFleetTaskMap() {
+  try {
+    return kv.get(TASK_MAP_KEY) || {};
+  } catch {
+    return {};
+  }
+}
+
+function setFleetTaskMap(map) {
+  try {
+    kv.set(TASK_MAP_KEY, map);
+  } catch {}
+}
 
 /**
  * Ensure every continuous agent with a schedule exists as a task.
@@ -17,12 +32,10 @@ export function bootContinuousAgents({ timezone } = {}) {
   const tz = timezone || config.scheduler?.defaultTimezone || 'Africa/Dar_es_Salaam';
   const continuous = getContinuousAgentsForScheduler();
   const results = [];
+  const map = getFleetTaskMap();
 
   for (const agent of continuous) {
     if (!agent.schedule) continue;
-
-    const taskId = `${FLEET_TASK_PREFIX}${agent.id}`;
-    let task = tasks.get(taskId);
 
     const goal = `Continuous agent: ${agent.name}. ${agent.description || ''}. ` +
       `Agent ID: ${agent.id}. Capabilities: ${(agent.capabilities || []).join(', ')}. ` +
@@ -36,73 +49,67 @@ export function bootContinuousAgents({ timezone } = {}) {
       source: 'agents/boot-continuous',
     };
 
+    let taskId = map[agent.id];
+    let task = taskId ? tasks.get(taskId) : null;
+
+    // Also try to find by metadata scan if map missing
     if (!task) {
-      // Create with a stable id by direct insert pattern used elsewhere
-      const now = new Date().toISOString();
+      const all = tasks.list({ limit: 500 });
+      task = all.find((t) => {
+        try {
+          const m = typeof t.metadata_json === 'string' ? JSON.parse(t.metadata_json || '{}') : (t.metadata_json || {});
+          return m.fleetAgentId === agent.id;
+        } catch {
+          return false;
+        }
+      }) || null;
+      if (task) {
+        map[agent.id] = task.id;
+        taskId = task.id;
+      }
+    }
+
+    try {
       const next = computeNextRun(agent.schedule, tz);
-      try {
-        // tasks.create always generates nanoid; we need stable id → use raw insert via update path after create + rename is messy.
-        // Instead create then immediately ensure metadata, and keep a mapping.
+      if (!task) {
         task = tasks.create({
           name: `[Fleet] ${agent.name}`,
           goal,
           cronExpression: agent.schedule,
           timezone: tz,
-          metadata: { ...metadata, desiredStableId: taskId },
+          metadata,
         });
-        // Store mapping so we can find it next boot
-        const map = getFleetTaskMap();
         map[agent.id] = task.id;
-        setFleetTaskMap(map);
         if (next) tasks.setNextRun(task.id, next);
         results.push({ agentId: agent.id, taskId: task.id, action: 'created', nextRunAt: next });
-      } catch (err) {
-        results.push({ agentId: agent.id, action: 'error', error: err.message });
+      } else {
+        tasks.update(task.id, {
+          name: `[Fleet] ${agent.name}`,
+          goal,
+          cronExpression: agent.schedule,
+          timezone: tz,
+          nextRunAt: next,
+          metadata,
+        });
+        map[agent.id] = task.id;
+        results.push({ agentId: agent.id, taskId: task.id, action: 'refreshed', nextRunAt: next });
       }
-    } else {
-      // Refresh schedule / goal if changed
-      const next = computeNextRun(agent.schedule, tz);
-      tasks.update(task.id, {
-        name: `[Fleet] ${agent.name}`,
-        goal,
-        cronExpression: agent.schedule,
-        timezone: tz,
-        nextRunAt: next,
-        metadata,
-      });
-      results.push({ agentId: agent.id, taskId: task.id, action: 'refreshed', nextRunAt: next });
+      setAgentStatus(agent.id, AGENT_STATUS.IDLE);
+    } catch (err) {
+      results.push({ agentId: agent.id, action: 'error', error: err.message });
     }
-
-    setAgentStatus(agent.id, AGENT_STATUS.IDLE);
   }
+
+  setFleetTaskMap(map);
 
   return {
     ok: true,
-    registered: results.length,
+    registered: results.filter((r) => r.action !== 'error').length,
     results,
     totalContinuous: continuous.length,
   };
 }
 
-function getFleetTaskMap() {
-  try {
-    const { kv } = require('../database/index.js');
-    return kv.get('fleet:task-map') || {};
-  } catch {
-    return {};
-  }
-}
-
-function setFleetTaskMap(map) {
-  try {
-    const { kv } = require('../database/index.js');
-    kv.set('fleet:task-map', map);
-  } catch {}
-}
-
-/**
- * Resolve the task id that belongs to a fleet continuous agent.
- */
 export function getTaskIdForFleetAgent(agentId) {
   const map = getFleetTaskMap();
   return map[agentId] || null;
