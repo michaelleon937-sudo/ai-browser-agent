@@ -4,7 +4,10 @@ export function requiredCapability(toolName) {
   const name = String(toolName || '');
   if (name.startsWith('fleet.')) return ['fleet.boot', 'fleet.tick'].includes(name) ? 'fleet:operate' : 'fleet:read';
   if (name.startsWith('swarm.')) return 'fleet:orchestrate';
-  if (name.startsWith('observability.')) return 'observability:read';
+  if (name.startsWith('obs.') || name.startsWith('observability.')) return 'observability:read';
+  if (name.startsWith('learn.')) return 'fleet:orchestrate';
+  if (name.startsWith('cloudflare.')) return 'fleet:operate';
+  if (name.startsWith('sdk.')) return 'fleet:operate';
   if (name.startsWith('safety.')) return ['safety.kill', 'safety.revive'].includes(name) ? 'fleet:safety:operate' : 'fleet:safety:read';
   if (name.startsWith('miracle.twin.')) return name === 'miracle.twin.update' ? 'client_twin:write' : 'client_twin:read';
   if (name.startsWith('miracle.radar.')) return ['miracle.radar.run', 'miracle.radar.ingest'].includes(name) ? 'opportunity:write' : 'opportunity:read';

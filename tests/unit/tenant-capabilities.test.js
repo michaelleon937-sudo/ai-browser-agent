@@ -31,6 +31,29 @@ describe('signed tenant capability authorization', () => {
     expect(authorizeCapability('supervisor.run_journey', ['fleet:orchestrate'])).toMatchObject({ allow: false, missingCapabilities: ['communications:approve'] });
   });
 
+  it('maps the Nexora observability namespace to its explicit read capability', () => {
+    expect(authorizeCapability('obs.dashboard', ['observability:read']).allow).toBe(true);
+    expect(authorizeCapability('obs.dashboard', ['fleet:read']).allow).toBe(false);
+  });
+
+  it('requires orchestration capability for learning tools', () => {
+    expect(authorizeCapability('learn.calibrate', ['fleet:orchestrate']).allow).toBe(true);
+    expect(authorizeCapability('learn.calibrate', ['fleet:read']).allow).toBe(false);
+  });
+
+  it('requires fleet operation capability for Cloudflare and SDK tools', () => {
+    expect(authorizeCapability('cloudflare.architecture', ['fleet:operate']).allow).toBe(true);
+    expect(authorizeCapability('cloudflare.vector.upsert', ['fleet:operate']).allow).toBe(true);
+    expect(authorizeCapability('sdk.create_agent', ['fleet:operate']).allow).toBe(true);
+    expect(authorizeCapability('sdk.create_agent', ['fleet:read']).allow).toBe(false);
+  });
+
+  it('uses domain read/write scopes consistent with Nexora integration tokens', () => {
+    expect(authorizeCapability('domain.tenders.list', ['domain:read']).allow).toBe(true);
+    expect(authorizeCapability('domain.tenders.save', ['domain:write']).allow).toBe(true);
+    expect(authorizeCapability('domain.graph.upsert', ['domain:read']).allow).toBe(false);
+  });
+
   it('keeps emergency kill access in the explicit safety scope', () => {
     expect(requiredCapability('safety.kill')).toBe('fleet:safety:operate');
     expect(authorizeCapability('safety.kill', ['fleet:read'])).toMatchObject({ allow: false, requiredCapability: 'fleet:safety:operate' });
