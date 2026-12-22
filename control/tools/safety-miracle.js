@@ -13,7 +13,7 @@ import { listToolSchemas, validateToolArgs, openApiFragment } from '../../sdk/to
 import {
   getOrCreateTwin, updateTwin, computeNextBestAction, listTwins, searchTwins, recordTwinEvent,
 } from '../../miracle/client-twin.js';
-import { runOpportunityRadar, listRadarOpportunities } from '../../miracle/opportunity-radar.js';
+import { runOpportunityRadar, listRadarOpportunities, ingestNexoraOpportunity } from '../../miracle/opportunity-radar.js';
 import { buildAutoProposal, getAutoProposal, listAutoProposals } from '../../miracle/auto-proposal.js';
 import { healBrowserFailure } from '../../miracle/self-healing-browser.js';
 import { routeModel, routeAndEstimateCost, logModelUsage } from '../../miracle/model-router.js';
@@ -82,7 +82,9 @@ export const safetyMiracleTools = {
     return { ok: true, twin: getOrCreateTwin(args) };
   },
   async 'miracle.twin.update'(args = {}) {
-    return { ok: true, twin: updateTwin(args.clientId || args.id, args) };
+    const { clientId, id, ...patch } = args;
+    if (!clientId && !id) throw new Error('clientId is required.');
+    return { ok: true, twin: updateTwin(clientId || id, patch) };
   },
   async 'miracle.twin.nba'(args = {}) {
     return { ok: true, action: computeNextBestAction(args.clientId || args.id) };
@@ -94,6 +96,10 @@ export const safetyMiracleTools = {
     return { ok: true, twins: searchTwins(args.query || '', { limit: args.limit }) };
   },
 
+  async 'miracle.radar.ingest'(args = {}) {
+    return { ok: true, ...ingestNexoraOpportunity(args) };
+  },
+
   async 'miracle.radar.run'(args = {}) {
     return { ok: true, ...runOpportunityRadar(args) };
   },
@@ -102,9 +108,16 @@ export const safetyMiracleTools = {
   },
 
   async 'miracle.auto_proposal'(args = {}) {
-    if (args.id) return { ok: true, pack: getAutoProposal(args.id) };
-    if (args.list) return { ok: true, packs: listAutoProposals({ limit: args.limit }) };
     return { ok: true, pack: buildAutoProposal(args) };
+  },
+  async 'miracle.proposal.get'(args = {}) {
+    const id = String(args.id || '').trim();
+    if (!id) throw new Error('proposal id is required');
+    return { ok: true, pack: getAutoProposal(id) };
+  },
+  async 'miracle.proposal.list'(args = {}) {
+    const limit = Math.max(1, Math.min(Number(args.limit) || 20, 100));
+    return { ok: true, packs: listAutoProposals({ limit }) };
   },
 
   async 'miracle.heal_browser'(args = {}) {

@@ -3,12 +3,17 @@
 // Control Layer tool. Keep this list deny-by-default and free of direct
 // production-write or communication capabilities.
 
-const objectSchema = (properties = {}, required = []) => ({
-  type: 'object',
-  properties,
-  required,
-  additionalProperties: false,
-});
+const objectSchema = (properties = {}, required = []) => {
+  const safeProperties = { ...properties };
+  delete safeProperties.approved;
+  safeProperties.approvalContract = stringProperty('Short-lived signed Nexora approval contract for approval-gated tools.');
+  return {
+    type: 'object',
+    properties: safeProperties,
+    required: required.map((field) => field === 'approved' ? 'approvalContract' : field),
+    additionalProperties: false,
+  };
+};
 
 const stringProperty = (description) => ({
   type: 'string',
@@ -23,6 +28,18 @@ const booleanProperty = (description) => ({
 const integerProperty = (description) => ({
   type: 'integer',
   description,
+});
+
+const numberProperty = (description) => ({
+  type: 'number',
+  description,
+});
+
+const arrayProperty = (items, description = 'Array of values.') => ({
+  type: 'array',
+  items,
+  description,
+  maxItems: 20,
 });
 
 export const MCP_TOOL_DEFINITIONS = [
@@ -753,7 +770,33 @@ export const MCP_TOOL_DEFINITIONS = [
   { mcpName:'growth_follow_ups', controlName:'growth.follow_ups', title:'Follow-Up Engine', description:'Find stale open conversations, assemble customer memory, recommend the next action, and optionally draft a follow-up without sending it.', inputSchema:objectSchema({limit:integerProperty('Maximum conversations to scan.'),minDays:integerProperty('Minimum stale days.'),includeDrafts:booleanProperty('Generate drafts when possible; drafts are not sent.')}) },
   { mcpName:'growth_customer_memory', controlName:'growth.customer_memory', title:'Customer Memory', description:'Read durable customer facts with confidence/source metadata.', inputSchema:objectSchema({companyId:stringProperty('Company ID.'),contactId:stringProperty('Contact ID.'),prospectId:stringProperty('Prospect ID.'),limit:integerProperty('Maximum memory rows.')}) },
   { mcpName:'growth_campaign_blueprint', controlName:'growth.campaign_blueprint', title:'One Brief to Full Marketing Campaign', description:'Turn one business brief into a structured website, creative, conversation, CRM, measurement, and approval-gated campaign blueprint.', inputSchema:objectSchema({brief:stringProperty('Campaign brief.'),objective:stringProperty('Campaign objective.'),audience:stringProperty('Target audience.'),offer:stringProperty('Offer.'),channels:{type:'array',items:stringProperty('Campaign channel.')},launchWindow:stringProperty('Launch window.'),budget:{type:['number','string'],description:'Optional budget; no spend is executed by this tool.'}},['brief']) },
+  // Multi-agent Fleet — read operations plus policy-gated boot/tick controls.
+  { mcpName:'fleet_status', controlName:'fleet.status', title:'Fleet Status', description:'Read the current agent fleet, runtime states and continuous-agent health.', inputSchema:objectSchema() },
+  { mcpName:'fleet_list', controlName:'fleet.list', title:'List Fleet Agents', description:'List registered agents with optional type, continuous and status filters.', inputSchema:objectSchema({type:stringProperty('Optional agent type.'),continuous:booleanProperty('Filter to continuous agents.'),status:stringProperty('Optional runtime status.')}) },
+  { mcpName:'fleet_get', controlName:'fleet.get', title:'Get Fleet Agent', description:'Read the definition and runtime state for one agent.', inputSchema:objectSchema({agentId:stringProperty('Registered fleet agent ID.')},['agentId']) },
+  { mcpName:'fleet_count', controlName:'fleet.count', title:'Fleet Agent Counts', description:'Return total, active, continuous and orchestrator counts.', inputSchema:objectSchema() },
+  { mcpName:'fleet_plan', controlName:'fleet.plan', title:'Plan With Fleet', description:'Recommend a primary agent and supporting sequence for a goal or capability.', inputSchema:objectSchema({goal:stringProperty('Objective to accomplish.'),capability:stringProperty('Optional required capability.'),agentId:stringProperty('Optional preferred agent ID.')}) },
+  { mcpName:'fleet_recommend', controlName:'fleet.recommend', title:'Recommend Fleet Agents', description:'Recommend agents for an objective without executing side effects.', inputSchema:objectSchema({goal:stringProperty('Objective to accomplish.')},['goal']) },
+  { mcpName:'fleet_continuous', controlName:'fleet.continuous', title:'List Continuous Agents', description:'List continuous/passive agents and their cron schedules.', inputSchema:objectSchema() },
+  { mcpName:'fleet_boot', controlName:'fleet.boot', title:'Boot Continuous Fleet', description:'Idempotently register or refresh scheduled continuous agents; duplicate schedules are disabled, not deleted.', inputSchema:objectSchema({timezone:stringProperty('Optional IANA timezone.')}) },
+  { mcpName:'fleet_health', controlName:'fleet.health', title:'Fleet Health Check', description:'Run a read-only health evaluation across agent runs, failures and scheduler state.', inputSchema:objectSchema() },
+  { mcpName:'fleet_evaluate', controlName:'fleet.evaluate', title:'Evaluate Fleet', description:'Score recent agent runs and return a fleet evaluation grade.', inputSchema:objectSchema({limit:integerProperty('Maximum recent runs to evaluate.')}) },
+  { mcpName:'fleet_intelligence', controlName:'fleet.intelligence', title:'Fleet Intelligence Snapshot', description:'Read the combined health, evaluation, second-brain and fleet snapshot.', inputSchema:objectSchema() },
+  { mcpName:'fleet_memory', controlName:'fleet.memory', title:'Fleet Second Brain', description:'Read recent fleet signals and the shared second-brain snapshot.', inputSchema:objectSchema({type:stringProperty('Optional signal type filter.'),limit:integerProperty('Maximum recent signals.')}) },
+  { mcpName:'fleet_tick', controlName:'fleet.tick', title:'Run Continuous Agent Tick', description:'Run one continuous/passive agent through its existing task and research/browser execution path.', inputSchema:objectSchema({agentId:stringProperty('Continuous/passive agent ID.'),context:{type:'object',description:'Optional execution context.',additionalProperties:true}},['agentId']) },
   { mcpName:'growth_campaign_task', controlName:'growth.campaign_task', title:'Schedule Full Marketing Campaign', description:'Persist a campaign blueprint as an agent task for scheduled execution; irreversible external actions remain approval-gated.', inputSchema:objectSchema({brief:stringProperty('Campaign brief.'),objective:stringProperty('Campaign objective.'),audience:stringProperty('Target audience.'),offer:stringProperty('Offer.'),channels:{type:'array',items:stringProperty('Campaign channel.')},cronExpression:stringProperty('Optional cron schedule.'),timezone:stringProperty('Optional IANA timezone.')},['brief']) },
+
+  { mcpName:'miracle_radar_ingest', controlName:'miracle.radar.ingest', title:'Import Nexora Opportunity', description:'Idempotently import an opportunity from Nexora into the current tenant Opportunity Radar and link its Client Twin.', inputSchema:objectSchema({externalId:stringProperty('Stable Nexora opportunity ID.'),title:stringProperty('Opportunity title.'),clientId:stringProperty('Nexora client ID.'),clientName:stringProperty('Client name.'),country:stringProperty('Country.'),sector:stringProperty('Industry sector.'),summary:stringProperty('Opportunity summary.'),stage:stringProperty('Pipeline stage.'),estimatedValue:numberProperty('Estimated contract value.'),currency:stringProperty('Currency code.'),priority:integerProperty('Priority from 1 to 10.'),evidenceUrls:arrayProperty(stringProperty('Public evidence URL.'))},['externalId','title']) },
+  { mcpName:'supervisor_research', controlName:'supervisor.research', title:'Queue Multi-Agent Research', description:'Queue a tenant-isolated, research-only job across the most relevant fleet specialists. No messages, submissions, CRM writes, purchases or deployments are permitted.', inputSchema:objectSchema({url:stringProperty('Public http(s) URL to research.'),goal:stringProperty('Research objective.'),purpose:stringProperty('Optional context and intended use.'),maxAgents:integerProperty('Number of specialists, 1-8; default 6.'),maxSteps:integerProperty('Per-agent step budget, 4-12; default 8.')},['url','goal']) },
+  { mcpName:'supervisor_research_status', controlName:'supervisor.research.status', title:'Get Multi-Agent Research Status', description:'Read a research job and its completed agent reports, sources and status within the current tenant.', inputSchema:objectSchema({jobId:stringProperty('Research job ID.')},['jobId']) },
+  { mcpName:'supervisor_capabilities', controlName:'supervisor.capabilities', title:'Supervisor Specialist Catalog', description:'Read the registered specialist catalogue, capabilities and supported lifecycle states.', inputSchema:objectSchema({goal:stringProperty('Optional objective context.'),requestedService:stringProperty('Optional requested service.'),classification:stringProperty('Optional classification.')}) },
+  { mcpName:'supervisor_plan', controlName:'supervisor.plan', title:'Plan Objective With Supervisor', description:'Create a bounded objective plan and return specialist assignments without executing it.', inputSchema:objectSchema({objective:stringProperty('Objective to plan.'),goal:stringProperty('Alternative objective text.'),body:stringProperty('Optional objective body.'),prospectId:stringProperty('Optional tenant-scoped prospect ID.'),businessName:stringProperty('Optional business name.'),maxSteps:integerProperty('Maximum number of bounded execution steps.')}) },
+  { mcpName:'supervisor_execute_objective', controlName:'supervisor.execute_objective', title:'Execute Approved Supervisor Objective', description:'Execute a bounded, validated objective plan. Requires an Idempotency-Key header and a signed x-nexora-approval-contract header. Outer approval does not approve individual external side effects; those remain separately gated.', inputSchema:objectSchema({objective:stringProperty('Objective to execute.'),goal:stringProperty('Alternative objective text.'),plan:{type:'object',description:'Optional proposed plan; steps are validated server-side.',additionalProperties:true},maxSteps:integerProperty('Maximum number of bounded execution steps.'),resume:booleanProperty('Resume from a tenant-scoped durable checkpoint.'),taskId:stringProperty('Tenant-scoped task ID for resume.')},['objective']) },
+
+  { mcpName:'miracle_auto_proposal', controlName:'miracle.auto_proposal', title:'Create Auto Proposal', description:'Create a proposal draft from client website research. Requires an Idempotency-Key header. Does not send outreach or publish.', inputSchema:objectSchema({websiteUrl:stringProperty('Public client website URL.'),clientName:stringProperty('Client name.'),goal:stringProperty('Proposal objective.'),research:{type:'object',description:'Optional bounded website research evidence.',additionalProperties:true}},['websiteUrl','clientName']) },
+  { mcpName:'miracle_proposal_get', controlName:'miracle.proposal.get', title:'Get Auto Proposal', description:'Read a proposal by tenant-scoped ID.', inputSchema:objectSchema({id:stringProperty('Tenant-scoped proposal ID.')},['id']) },
+  { mcpName:'miracle_proposal_list', controlName:'miracle.proposal.list', title:'List Auto Proposals', description:'List recent proposals in the current tenant.', inputSchema:objectSchema({limit:integerProperty('Maximum number of proposals to return.')}) },
+  { mcpName:'miracle_radar_run', controlName:'miracle.radar.run', title:'Run Miracle Opportunity Radar', description:'Run and persist ranked opportunities for the current tenant. Requires an Idempotency-Key header. Does not send outreach.', inputSchema:objectSchema({country:stringProperty('Optional country filter.'),limit:integerProperty('Maximum opportunities to scan.')}) },
 ];
 
 

@@ -2,7 +2,7 @@
 // Thin production supervisor: classifies, plans, selects capabilities,
 // executes via existing modules, applies bounded repair, gates approval,
 // prepares delivery, updates memory signals, recommends next action.
-// Enriched with Multi-Agent Fleet + Swarm Intelligence + Learning.
+// Does NOT send outbound or process payments.
 
 import { nanoid } from 'nanoid';
 import { classifyInboundMessage } from '../integrations/message-classification.js';
@@ -23,7 +23,6 @@ import {
   incrementAttempt,
   setState as setRepairState,
 } from '../control/repair.js';
-import { enrichPlanWithFleet, notifyFleetAfterCapability, recordJourneyLearning } from './fleet-bridge.js';
 
 export const SUPERVISOR_STATES = Object.freeze({
   RECEIVED: 'RECEIVED',
@@ -50,9 +49,9 @@ function auditPush(trail, event, detail = {}) {
 }
 
 /**
- * Build an execution plan from classification + capability selection + fleet + swarm.
+ * Build an execution plan from classification + capability selection.
  */
-export function createExecutionPlan({ classification, extracted, goal, journeyId } = {}) {
+export function createExecutionPlan({ classification, extracted, goal } = {}) {
   const capabilities = selectCapabilities({
     classification: classification?.classification,
     requestedService: extracted?.requestedService || classification?.extracted?.requestedService,
@@ -65,37 +64,36 @@ export function createExecutionPlan({ classification, extracted, goal, journeyId
     description: describeCapability(cap),
     status: 'pending',
   }));
-  const basePlan = {
+  return {
     planId: nanoid(10),
     capabilities,
     steps,
     lifecyclePath,
-    goal,
     createdAt: new Date().toISOString(),
   };
-  return enrichPlanWithFleet(basePlan, { goal, classification, journeyId });
 }
 
+/**
+ * Execute one capability step using real modules where available.
+ * External network/credentials are mocked only when the caller injects executors.
+ */
 export async function executeCapabilityStep(step, context, executors = {}) {
   const name = step.capability;
   if (typeof executors[name] === 'function') {
-    const result = await executors[name](context);
-    notifyFleetAfterCapability({ capability: name, result, context });
-    return result;
+    return executors[name](context);
   }
 
+  // Default internal executors (no external side effects)
   if (name === CAPABILITIES.CRM) {
-    const result = {
+    return {
       ok: true,
       capability: name,
       classification: context.classification,
       extracted: context.extracted,
     };
-    notifyFleetAfterCapability({ capability: name, result, context });
-    return result;
   }
   if (name === CAPABILITIES.SALES) {
-    const result = {
+    return {
       ok: true,
       capability: name,
       opportunityDraft: {
@@ -104,8 +102,6 @@ export async function executeCapabilityStep(step, context, executors = {}) {
         urgency: context.extracted?.urgency || null,
       },
     };
-    notifyFleetAfterCapability({ capability: name, result, context });
-    return result;
   }
   if (name === CAPABILITIES.CREATIVE) {
     const { createCreativeProject, validateCreativeProject } = await import('../creative-engine/index.js');
@@ -115,9 +111,7 @@ export async function executeCapabilityStep(step, context, executors = {}) {
       brand: context.extracted?.brandOrBusinessName || undefined,
     });
     const validation = validateCreativeProject(project);
-    const result = { ok: validation.passed !== false, capability: name, project, validation };
-    notifyFleetAfterCapability({ capability: name, result, context });
-    return result;
+    return { ok: validation.passed !== false, capability: name, project, validation };
   }
   if (name === CAPABILITIES.WEBSITE) {
     const { createWebsiteProject } = await import('../website-engine/production.js');
@@ -127,9 +121,7 @@ export async function executeCapabilityStep(step, context, executors = {}) {
       description: context.goal || context.body || 'Professional website',
       services: context.extracted?.requestedDeliverables || [],
     });
-    const result = { ok: true, capability: name, project };
-    notifyFleetAfterCapability({ capability: name, result, context });
-    return result;
+    return { ok: true, capability: name, project };
   }
   if (name === CAPABILITIES.QA) {
     if (context.websiteProject) {
@@ -152,18 +144,24 @@ export async function executeCapabilityStep(step, context, executors = {}) {
     };
   }
   if (name === CAPABILITIES.RELATIONSHIP) {
-    const result = { ok: true, capability: name, followUpSuggested: true };
-    notifyFleetAfterCapability({ capability: name, result, context });
-    return result;
+    return { ok: true, capability: name, followUpSuggested: true };
   }
   if (name === CAPABILITIES.RESEARCH || name === CAPABILITIES.BROWSER) {
-    const result = { ok: true, capability: name, deferred: true, note: 'requires external tool invocation via control layer' };
-    notifyFleetAfterCapability({ capability: name, result, context });
-    return result;
+    return {
+      ok: false,
+      capability: name,
+      deferred: true,
+      blocked: true,
+      requiresHumanApproval: true,
+      note: `No executor is configured for the ${name} capability; the journey cannot claim completion.`,
+    };
   }
   return { ok: true, capability: name, note: 'no-op' };
 }
 
+/**
+ * Bounded repair for website projects (uses engine selfRepair, capped at MAX_REPAIR).
+ */
 export async function boundedRepair({ websiteProject, maxAttempts } = {}) {
   const limit = Math.min(Number(maxAttempts) || MAX_REPAIR(), MAX_REPAIR());
   if (!websiteProject) {
@@ -190,11 +188,47 @@ export async function boundedRepair({ websiteProject, maxAttempts } = {}) {
   return { ok: false, repaired: attempts > 0, attempts, project: result.project, qa: result.qa, stopped: false };
 }
 
+/**
+ * Full autonomous business journey for an inbound request.
+ * @param {object} input - { subject, body, goal, approved }
+ * @param {object} options - { executors, maxRepairAttempts, autoApprove }
+ */
+function stoppedJourneyResult({ journeyId, classification, extracted, plan, stepResults, audit, reason, repair = null }) {
+  const state = SUPERVISOR_STATES.STOPPED;
+  const nextAction = recommendNextAction({
+    classification: classification.classification,
+    requestedService: extracted.requestedService,
+    unresolvedQuestions: extracted.explicitQuestions || [],
+  });
+  auditPush(audit, 'journey.stopped', { reason });
+  return {
+    ok: false,
+    journeyId,
+    state,
+    classification,
+    plan,
+    stepResults,
+    repair,
+    failure: { reason },
+    requiresHumanApproval: true,
+    externalSideEffect: false,
+    deliveryPrepared: false,
+    sent: false,
+    nextAction,
+    lifecycle: { current: LIFECYCLE_STATES.REVISION, path: plan.lifecyclePath },
+    audit,
+    memoryUpdate: {
+      key: 'last_journey',
+      value: { journeyId, state, classification: classification.classification, reason },
+      confidence: 'CONFIRMED_BY_SYSTEM',
+    },
+  };
+}
+
 export async function runAutonomousJourney(input = {}, options = {}) {
   if (input.objectiveDriven === true || input.objective) return runObjective(input, options);
   const audit = [];
   const journeyId = nanoid(12);
-  const startedAt = Date.now();
   let state = SUPERVISOR_STATES.RECEIVED;
   auditPush(audit, 'journey.received', { journeyId });
 
@@ -212,15 +246,12 @@ export async function runAutonomousJourney(input = {}, options = {}) {
     classification,
     extracted,
     goal: input.goal || body,
-    journeyId,
   });
   state = SUPERVISOR_STATES.PLANNED;
   auditPush(audit, 'journey.planned', {
     planId: plan.planId,
     capabilities: plan.capabilities,
     lifecyclePath: plan.lifecyclePath,
-    fleetPrimary: plan.fleet?.primaryAgent?.id || null,
-    swarmDecision: plan.swarm?.debate?.decision || null,
   });
 
   const context = {
@@ -232,36 +263,52 @@ export async function runAutonomousJourney(input = {}, options = {}) {
     subject,
     websiteProject: null,
     creativeProject: null,
-    strategies: plan.strategies,
   };
 
   const stepResults = [];
   state = SUPERVISOR_STATES.EXECUTING;
   for (const step of plan.steps) {
     const result = await executeCapabilityStep(step, context, options.executors || {});
-    step.status = result.ok ? 'success' : 'failed';
+    const stepSucceeded = result?.ok === true && !result?.deferred && !result?.blocked;
+    step.status = result?.deferred ? 'deferred' : (stepSucceeded ? 'success' : 'failed');
     stepResults.push({ ...step, result });
     auditPush(audit, 'capability.executed', {
       capability: step.capability,
-      ok: result.ok,
+      ok: stepSucceeded,
+      deferred: Boolean(result?.deferred),
     });
-    if (result.project && step.capability === CAPABILITIES.WEBSITE) {
+    if (result?.project && step.capability === CAPABILITIES.WEBSITE) {
       context.websiteProject = result.project;
     }
-    if (result.project && step.capability === CAPABILITIES.CREATIVE) {
+    if (result?.project && step.capability === CAPABILITIES.CREATIVE) {
       context.creativeProject = result.project;
+    }
+    if (step.capability !== CAPABILITIES.QA && !stepSucceeded) {
+      return stoppedJourneyResult({
+        journeyId, classification, extracted, plan, stepResults, audit,
+        reason: result?.note || result?.error || `Capability ${step.capability} did not complete.`,
+      });
     }
   }
 
+  // QA phase
   state = SUPERVISOR_STATES.QA;
   let qaResult = stepResults.find((s) => s.capability === CAPABILITIES.QA)?.result;
   if (!qaResult && context.websiteProject) {
     qaResult = await executeCapabilityStep({ capability: CAPABILITIES.QA }, context, options.executors || {});
   }
-  auditPush(audit, 'journey.qa', { passed: qaResult?.ok ?? qaResult?.qa?.passed ?? true });
+  const qaPassed = qaResult?.ok === true && qaResult?.qa?.passed !== false;
+  auditPush(audit, 'journey.qa', { passed: qaPassed });
 
   let repairOutcome = null;
-  if (context.websiteProject && qaResult && (qaResult.ok === false || qaResult.qa?.passed === false)) {
+  if (!qaPassed) {
+    if (!context.websiteProject) {
+      return stoppedJourneyResult({
+        journeyId, classification, extracted, plan, stepResults, audit,
+        reason: 'Quality assurance failed or returned no verifiable result, and no supported automatic repair path is available.',
+      });
+    }
+
     state = SUPERVISOR_STATES.REPAIRING;
     repairOutcome = await boundedRepair({
       websiteProject: context.websiteProject,
@@ -273,44 +320,21 @@ export async function runAutonomousJourney(input = {}, options = {}) {
       stopped: repairOutcome.stopped,
       escalate: repairOutcome.escalate || false,
     });
-    if (repairOutcome.stopped && !repairOutcome.ok) {
-      state = SUPERVISOR_STATES.STOPPED;
-      const nextAction = recommendNextAction({
-        classification: classification.classification,
-        requestedService: extracted.requestedService,
-        unresolvedQuestions: extracted.explicitQuestions || [],
-      });
-      recordJourneyLearning({
-        journeyId,
-        goal: input.goal || body,
-        classification,
-        plan,
-        success: false,
-        score: 0.2,
-        durationMs: Date.now() - startedAt,
-      });
-      return {
-        ok: false,
-        journeyId,
-        state,
-        classification,
-        plan,
-        stepResults,
+    if (!repairOutcome.ok) {
+      return stoppedJourneyResult({
+        journeyId, classification, extracted, plan, stepResults, audit,
+        reason: repairOutcome.reason || 'Bounded website repair did not pass QA.',
         repair: repairOutcome,
-        requiresHumanApproval: true,
-        externalSideEffect: false,
-        nextAction,
-        lifecycle: { current: LIFECYCLE_STATES.REVISION, path: plan.lifecyclePath },
-        audit,
-        memoryUpdate: {
-          key: 'last_journey',
-          value: { journeyId, state, classification: classification.classification },
-          confidence: 'CONFIRMED_BY_SYSTEM',
-        },
-      };
+      });
+    }
+    const qaStep = stepResults.find((s) => s.capability === CAPABILITIES.QA);
+    if (qaStep) {
+      qaStep.status = 'success';
+      qaStep.result = { ...qaStep.result, ok: true, qa: repairOutcome.qa, repaired: repairOutcome.repaired };
     }
   }
 
+  // Approval gate — never auto-send
   const approved = Boolean(input.approved || options.autoApprove);
   if (!approved) {
     state = SUPERVISOR_STATES.AWAITING_APPROVAL;
@@ -320,6 +344,7 @@ export async function runAutonomousJourney(input = {}, options = {}) {
     auditPush(audit, 'journey.delivery_prepared', { sent: false });
   }
 
+  // Lifecycle progress (in-memory trail)
   let lifecycleState = LIFECYCLE_STATES.LEAD;
   const lifecycleTrail = [];
   for (const next of plan.lifecyclePath.slice(1)) {
@@ -343,17 +368,6 @@ export async function runAutonomousJourney(input = {}, options = {}) {
 
   auditPush(audit, 'journey.finished', { state });
 
-  // Learning: store trajectory for successful / completed-ish journeys
-  recordJourneyLearning({
-    journeyId,
-    goal: input.goal || body,
-    classification,
-    plan,
-    success: state === SUPERVISOR_STATES.COMPLETED || state === SUPERVISOR_STATES.AWAITING_APPROVAL || state === SUPERVISOR_STATES.DELIVERY_PREPARED,
-    score: state === SUPERVISOR_STATES.COMPLETED ? 0.95 : 0.7,
-    durationMs: Date.now() - startedAt,
-  });
-
   return {
     ok: true,
     journeyId,
@@ -376,14 +390,13 @@ export async function runAutonomousJourney(input = {}, options = {}) {
         state,
         classification: classification.classification,
         capabilities: plan.capabilities,
-        fleetPrimary: plan.fleet?.primaryAgent?.id || null,
-        swarmDecision: plan.swarm?.debate?.decision || null,
       },
       confidence: 'CONFIRMED_BY_SYSTEM',
     },
   };
 }
 
+/** Command-center style status from existing BI/CRM signals (pass-through helpers). */
 export function commandCenterQuestions() {
   return [
     'What leads need attention?',
@@ -395,10 +408,6 @@ export function commandCenterQuestions() {
     'What failed?',
     'What requires human intervention?',
     'What should the agent do next?',
-    'What is the fleet health status?',
-    'Which continuous agents are active?',
-    'What did the swarm critique last decide?',
-    'Which strategies are winning?',
   ];
 }
 

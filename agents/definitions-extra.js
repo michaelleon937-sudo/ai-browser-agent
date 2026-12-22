@@ -1,7 +1,7 @@
 // agents/definitions-extra.js
 // Additional specialized + continuous agents — fleet scaled to 90+.
 
-import { AGENT_TYPES } from './registry.js';
+import { AGENT_TYPES } from './constants.js';
 
 export const EXTRA_AGENTS = [
   // Continuous monitors

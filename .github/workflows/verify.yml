@@ -45,8 +45,8 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
-      - name: Install Playwright Chromium (for integration tests)
-        run: npx playwright install --with-deps chromium
+      - name: Install Playwright system dependencies
+        run: sudo env "PATH=$PATH" npx playwright install-deps chromium
 
       - name: Install Blender for actual 3D render tests
         run: sudo apt-get install -y blender

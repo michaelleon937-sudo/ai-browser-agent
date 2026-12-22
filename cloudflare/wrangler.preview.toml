@@ -1,0 +1,38 @@
+name = "ai-browser-agent-preview"
+main = "worker.js"
+compatibility_date = "2026-11-02"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+preview_urls = true
+
+[vars]
+BUILD_SHA = "preview"
+SENTRY_ENVIRONMENT = "preview"
+CLOUDMAILIN_API_BASE_URL = "https://api.cloudmailin.com/api/v0.1"
+CLOUDMAILIN_OUTBOUND_TEST_MODE = "true"
+EMAIL_AUTOREPLY_ENABLED = "false"
+EMAIL_NOTIFICATIONS_ENABLED = "false"
+AI_MODEL = "@cf/openai/gpt-oss-20b"
+
+[previews.vars]
+BUILD_SHA = "preview"
+SENTRY_ENVIRONMENT = "preview"
+CLOUDMAILIN_API_BASE_URL = "https://api.cloudmailin.com/api/v0.1"
+CLOUDMAILIN_OUTBOUND_TEST_MODE = "true"
+EMAIL_AUTOREPLY_ENABLED = "false"
+EMAIL_NOTIFICATIONS_ENABLED = "false"
+AI_MODEL = "@cf/openai/gpt-oss-20b"
+
+[ai]
+binding = "AI"
+
+[browser]
+binding = "BROWSER"
+
+[[durable_objects.bindings]]
+name = "REPLAY_GUARD"
+class_name = "ReplayGuard"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ReplayGuard"]
