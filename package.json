@@ -13,7 +13,7 @@
     "test:integration": "vitest run tests/integration",
     "test:all": "vitest run",
     "postinstall": "playwright install chromium",
-    "test:cloudflare-preview": "vitest run tests/unit/cloudflare-worker.test.js"
+    "test:cloudflare-preview": "vitest run --reporter=verbose tests/unit/cloudflare-worker.test.js"
   },
   "dependencies": {
     "@modelcontextprotocol/express": "^2.0.0",

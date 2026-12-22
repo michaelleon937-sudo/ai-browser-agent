@@ -7,7 +7,7 @@ const bearer = 'unit-test-control-bearer-token';
 const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
 function tenantToken(extra = {}) {
   const now = Math.floor(Date.now() / 1000);
-  const payload = b64({ iss: 'nexora-intelligence', aud: 'ai-browser-agent-control', typ: 'tenant', tenantId: 'test-tenant', sub: 'test-profile', capabilities: ['*'], jti: crypto.randomUUID(), iat: now, exp: now + 300, ...extra });
+  const payload = b64({ iss: 'nexora-intelligence', aud: 'ai-browser-agent-control', typ: 'tenant', tenantId: 'test-tenant', sub: 'test-profile', capabilities: ['agent:manage', 'agent:read', 'browser:research', 'browser:interact', 'ai:generate', 'ai:invoke', 'nexora:execute', 'fleet:read', 'fleet:operate', 'fleet:orchestrate', 'opportunity:write', 'proposals:create', 'proposals:read', 'client_twin:write', 'communications:approve', 'observability:read', 'domain:read', 'domain:write'], jti: crypto.randomUUID(), iat: now, exp: now + 300, ...extra });
   const signature = createHmac('sha256', sharedKey).update(payload).digest('base64url');
   return `v1.${payload}.${signature}`;
 }
