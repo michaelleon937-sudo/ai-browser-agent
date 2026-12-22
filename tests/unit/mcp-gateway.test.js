@@ -94,6 +94,7 @@ const EXPECTED_MAPPINGS = [
   ['supervisor_plan', 'supervisor.plan'],
   ['supervisor_execute_objective', 'supervisor.execute_objective'],
   ['miracle_radar_ingest', 'miracle.radar.ingest'],
+  ['miracle_radar_run', 'miracle.radar.run'],
   ['crm_find_company', 'crm.find_company'],
   ['crm_find_contact', 'crm.find_contact'],
   ['crm_find_conversation', 'crm.find_conversation'],
@@ -145,8 +146,8 @@ describe('Remote MCP Gateway', () => {
     ({ MCP_TOOL_DEFINITIONS, createMcpServerInstance, mountMcp } = await import('../../mcp/server.js'));
   });
 
-  it('exposes exactly 158 MCP definitions', () => {
-    expect(MCP_TOOL_DEFINITIONS).toHaveLength(158);
+  it('exposes exactly 159 MCP definitions', () => {
+    expect(MCP_TOOL_DEFINITIONS).toHaveLength(159);
   });
 
   it('uses the exact MCP to Control mapping', () => {
@@ -172,6 +173,7 @@ describe('Remote MCP Gateway', () => {
     expect(controls.has('miracle.radar.ingest')).toBe(true);
     expect(controls.has('miracle.auto_proposal')).toBe(true);
     expect(controls.has('miracle.proposal.get')).toBe(true);
+    expect(controls.has('miracle.radar.run')).toBe(true);
     expect(controls.has('miracle.proposal.list')).toBe(true);
     expect(controls.has('supervisor.capabilities')).toBe(true);
     expect(controls.has('supervisor.plan')).toBe(true);
@@ -209,7 +211,7 @@ describe('Remote MCP Gateway', () => {
   it('registers all MCP definitions with the MCP server', () => {
     createMcpServerInstance();
 
-    expect(registeredTools).toHaveLength(158);
+    expect(registeredTools).toHaveLength(159);
     expect(registeredTools.map((tool) => tool.name))
       .toEqual(MCP_TOOL_DEFINITIONS.map((definition) => definition.mcpName));
   });

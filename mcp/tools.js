@@ -796,6 +796,7 @@ export const MCP_TOOL_DEFINITIONS = [
   { mcpName:'miracle_auto_proposal', controlName:'miracle.auto_proposal', title:'Create Auto Proposal', description:'Create a proposal draft from client website research. Requires an Idempotency-Key header. Does not send outreach or publish.', inputSchema:objectSchema({websiteUrl:stringProperty('Public client website URL.'),clientName:stringProperty('Client name.'),goal:stringProperty('Proposal objective.'),research:{type:'object',description:'Optional bounded website research evidence.',additionalProperties:true}},['websiteUrl','clientName']) },
   { mcpName:'miracle_proposal_get', controlName:'miracle.proposal.get', title:'Get Auto Proposal', description:'Read a proposal by tenant-scoped ID.', inputSchema:objectSchema({id:stringProperty('Tenant-scoped proposal ID.')},['id']) },
   { mcpName:'miracle_proposal_list', controlName:'miracle.proposal.list', title:'List Auto Proposals', description:'List recent proposals in the current tenant.', inputSchema:objectSchema({limit:integerProperty('Maximum number of proposals to return.')}) },
+  { mcpName:'miracle_radar_run', controlName:'miracle.radar.run', title:'Run Miracle Opportunity Radar', description:'Run and persist ranked opportunities for the current tenant. Requires an Idempotency-Key header. Does not send outreach.', inputSchema:objectSchema({country:stringProperty('Optional country filter.'),limit:integerProperty('Maximum opportunities to scan.')}) },
 ];
 
 
