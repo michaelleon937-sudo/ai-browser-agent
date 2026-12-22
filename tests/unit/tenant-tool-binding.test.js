@@ -60,6 +60,7 @@ describe('tenant binding during tool execution', () => {
       args: { url: PAGE },
       operatorId: 'op',
       tenantId: 'tenant-a',
+      capabilities: ['browser:research'],
       idempotencyKey: `bind-${Date.now()}`,
       source: 'test',
     });
@@ -75,6 +76,7 @@ describe('tenant binding during tool execution', () => {
       args: { url: PAGE },
       operatorId: 'op',
       tenantId: 'tenant-a',
+      capabilities: ['browser:research'],
       idempotencyKey: `route-a-${Date.now()}`,
       source: 'test',
     });
@@ -92,6 +94,7 @@ describe('tenant binding during tool execution', () => {
       args: { url: PAGE },
       operatorId: 'op',
       tenantId: 'tenant-b',
+      capabilities: ['browser:research'],
       idempotencyKey: `route-b-${Date.now()}`,
       source: 'test',
     });

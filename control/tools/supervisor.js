@@ -10,7 +10,7 @@ import {
 } from '../../orchestration/supervisor.js';
 import { selectCapabilities } from '../../orchestration/capabilities.js';
 import { classifyInboundMessage } from '../../integrations/message-classification.js';
-import { planObjective, validateObjectivePlan } from '../../orchestration/objective-engine.js';
+import { planObjective, validateObjectivePlan, runObjective, buildObjectivePlanFromProposal, listDefaultSpecialists } from '../../orchestration/objective-engine.js';
 import { planWithFleet, getAgent } from '../../agents/fleet.js';
 import { createResearchJob, getResearchJob } from '../../agents/research-jobs.js';
 
@@ -27,7 +27,7 @@ export const supervisorTools = {
       const plan = planObjective({ objective: args.objective || args.goal || args.body, prospectId: args.prospectId, businessName: args.businessName, maxSteps: args.maxSteps });
       const validation = validateObjectivePlan(plan);
       if (!validation.ok) throw new Error(validation.reason);
-      return { ok: true, objectiveDriven: true, plan, validation };
+      return { ok: true, objectiveDriven: true, plan, validation, specialists: listDefaultSpecialists() };
     }
     const classification = args.classification
       ? { classification: args.classification, extracted: args.extracted || {} }
@@ -37,7 +37,25 @@ export const supervisorTools = {
       extracted: classification.extracted,
       goal: args.goal || args.body,
     });
-    return { ok: true, plan, capabilities: plan.capabilities };
+    return { ok: true, plan, capabilities: plan.capabilities, specialists: listDefaultSpecialists() };
+  },
+  async 'supervisor.execute_objective'(args = {}, ctx = {}) {
+    if (ctx.approvalVerified !== true) throw new Error('supervisor.execute_objective requires explicit approval.');
+    const objective = String(args.objective || args.goal || args.body || '').trim();
+    if (!objective) throw new Error('objective is required');
+    const maxSteps = Math.max(2, Math.min(Number(args.maxSteps) || 8, 12));
+    const plan = Array.isArray(args.plan?.steps)
+      ? buildObjectivePlanFromProposal({ objective, proposedSteps: args.plan.steps, maxSteps })
+      : planObjective({ objective, prospectId: args.prospectId, businessName: args.businessName, maxSteps });
+    const validation = validateObjectivePlan(plan);
+    if (!validation.ok) throw new Error(validation.reason);
+    // Outer approval authorizes the bounded objective only. Per-step external
+    // side effects remain independently gated and are never blanket-approved.
+    const result = await runObjective({
+      objective, plan, taskId: args.resume === true ? String(args.taskId || '') : undefined,
+      resume: args.resume === true, maxSteps, approvedStepIds: [],
+    });
+    return { ...result, ok: result.status === 'COMPLETED' || result.status === 'AWAITING_APPROVAL', externalSideEffect: result.externalSideEffect === true };
   },
   async 'supervisor.research'(args = {}) {
     const rawUrl = String(args.url || '').trim();
@@ -89,8 +107,11 @@ export const supervisorTools = {
     return { ok: result.ok, ...result, externalSideEffect: Boolean(ctx.approvalVerified) };
   },
   async 'supervisor.capabilities'(args = {}) {
+    const specialists = listDefaultSpecialists();
     return {
       ok: true,
+      agentCount: specialists.length,
+      specialists,
       capabilities: Object.values(CAPABILITIES),
       selected: selectCapabilities({
         classification: args.classification,

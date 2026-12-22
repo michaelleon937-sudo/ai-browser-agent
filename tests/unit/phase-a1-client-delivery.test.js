@@ -65,6 +65,11 @@ describe('Phase A1 approval and send', () => {
     expect(evaluatePolicy({
       toolName: 'client_delivery.send_approved',
       args: { deliveryId: 'x', approved: true },
+    }).allow).toBe(false);
+    expect(evaluatePolicy({
+      toolName: 'client_delivery.send_approved',
+      args: { deliveryId: 'x' },
+      approvalVerified: true,
     }).allow).toBe(true);
   });
 

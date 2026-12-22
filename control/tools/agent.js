@@ -82,7 +82,15 @@ export async function cancelTask(args = {}) {
   if (!latestRun) return { ok: true, cancelRequested: false, reason: 'no_run', taskId: task.id, status: task.status };
   if (['success', 'failed', 'cancelled'].includes(String(latestRun.status).toLowerCase())) return { ok: true, cancelRequested: false, taskId: task.id, runId: latestRun.id, status: latestRun.status };
   const result = cancelRun(latestRun.id);
-  if (!result.cancelled) { const err = new Error('run is not active in this process and cannot be cancelled here'); err.status = 409; err.code = 'RUN_NOT_ACTIVE'; throw err; }
+  if (!result.cancelled) {
+    // The active run may be executing in another worker process. Persist the
+    // cancellation request; the run loop polls this tenant-scoped state.
+    const requested = runs.requestCancel(latestRun.id);
+    if (requested?.status !== 'cancelling') {
+      const err = new Error('run is no longer active and cannot be cancelled');
+      err.status = 409; err.code = 'RUN_NOT_ACTIVE'; throw err;
+    }
+  }
   return { ok: true, cancelRequested: true, taskId: task.id, runId: latestRun.id, status: 'cancellation_requested' };
 }
 

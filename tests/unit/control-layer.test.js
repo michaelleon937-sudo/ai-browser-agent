@@ -244,7 +244,7 @@ describe('forbidden and idempotency', () => {
       headers: {
         Authorization: `Bearer ${token}`,
         'Idempotency-Key': key,
-        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-a' }, TENANT_SECRET),
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-a', capabilities: ['agent:manage'] }, TENANT_SECRET),
       },
       body,
     });
@@ -257,7 +257,7 @@ describe('forbidden and idempotency', () => {
       headers: {
         Authorization: `Bearer ${token}`,
         'Idempotency-Key': key,
-        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-b' }, TENANT_SECRET),
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-b', capabilities: ['agent:manage'] }, TENANT_SECRET),
       },
       body,
     });
@@ -270,7 +270,7 @@ describe('forbidden and idempotency', () => {
       headers: {
         Authorization: `Bearer ${token}`,
         'Idempotency-Key': key,
-        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-a' }, TENANT_SECRET),
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-a', capabilities: ['agent:manage'] }, TENANT_SECRET),
       },
       body,
     });
@@ -297,7 +297,7 @@ describe('forbidden and idempotency', () => {
       headers: {
         Authorization: `Bearer ${token}`,
         'Idempotency-Key': `audit-${Date.now()}`,
-        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-audit' }, TENANT_SECRET),
+        'X-Nexora-Tenant-Token': signTenantToken({ tenantId: 'tenant-audit', capabilities: ['agent:manage'] }, TENANT_SECRET),
       },
       body: { name: 'Audited', goal: 'noop' },
     });

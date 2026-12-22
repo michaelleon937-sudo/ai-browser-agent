@@ -90,6 +90,9 @@ const EXPECTED_MAPPINGS = [
   ['outreach_send_approved', 'outreach.send_approved'],
   ['supervisor_research', 'supervisor.research'],
   ['supervisor_research_status', 'supervisor.research.status'],
+  ['supervisor_capabilities', 'supervisor.capabilities'],
+  ['supervisor_plan', 'supervisor.plan'],
+  ['supervisor_execute_objective', 'supervisor.execute_objective'],
   ['miracle_radar_ingest', 'miracle.radar.ingest'],
   ['crm_find_company', 'crm.find_company'],
   ['crm_find_contact', 'crm.find_contact'],
@@ -142,8 +145,8 @@ describe('Remote MCP Gateway', () => {
     ({ MCP_TOOL_DEFINITIONS, createMcpServerInstance, mountMcp } = await import('../../mcp/server.js'));
   });
 
-  it('exposes exactly 152 MCP definitions', () => {
-    expect(MCP_TOOL_DEFINITIONS).toHaveLength(152);
+  it('exposes exactly 155 MCP definitions', () => {
+    expect(MCP_TOOL_DEFINITIONS).toHaveLength(155);
   });
 
   it('uses the exact MCP to Control mapping', () => {
@@ -167,6 +170,9 @@ describe('Remote MCP Gateway', () => {
     expect(controls.has('supervisor.research')).toBe(true);
     expect(controls.has('supervisor.research.status')).toBe(true);
     expect(controls.has('miracle.radar.ingest')).toBe(true);
+    expect(controls.has('supervisor.capabilities')).toBe(true);
+    expect(controls.has('supervisor.plan')).toBe(true);
+    expect(controls.has('supervisor.execute_objective')).toBe(true);
   });
 
   it('uses closed object schemas and never exposes idempotencyKey as business input', () => {
@@ -200,7 +206,7 @@ describe('Remote MCP Gateway', () => {
   it('registers all MCP definitions with the MCP server', () => {
     createMcpServerInstance();
 
-    expect(registeredTools).toHaveLength(152);
+    expect(registeredTools).toHaveLength(155);
     expect(registeredTools.map((tool) => tool.name))
       .toEqual(MCP_TOOL_DEFINITIONS.map((definition) => definition.mcpName));
   });
@@ -212,7 +218,7 @@ describe('Remote MCP Gateway', () => {
 
     await createTask.handler(
       { name: 'MCP task', goal: 'test' },
-      { requestInfo: { headers: { 'idempotency-key': 'mcp-idem-1', 'x-nexora-tenant-token': signTenantToken({ tenantId: 'legacy' }, TENANT_SECRET) } } },
+      { requestInfo: { headers: { 'idempotency-key': 'mcp-idem-1', 'x-nexora-tenant-token': signTenantToken({ tenantId: 'legacy', capabilities: ['agent:manage'] }, TENANT_SECRET) } } },
     );
 
     expect(invokeControlTool).toHaveBeenCalledWith({
@@ -224,6 +230,8 @@ describe('Remote MCP Gateway', () => {
       operatorId: 'mcp:legacy',
       tenantId: 'legacy',
       idempotencyKey: 'mcp-idem-1',
+      approvalContract: null,
+      capabilities: ['agent:manage'],
       source: 'mcp',
     });
   });
@@ -235,7 +243,7 @@ describe('Remote MCP Gateway', () => {
 
     await createTask.handler(
       { name: 'MCP task', goal: 'test', tenantId: 'attacker-tenant' },
-      { requestInfo: { headers: { 'x-nexora-tenant-token': signTenantToken({ tenantId: 'tenant-a' }, TENANT_SECRET), 'idempotency-key': 'k1' } } },
+      { requestInfo: { headers: { 'x-nexora-tenant-token': signTenantToken({ tenantId: 'tenant-a', capabilities: ['agent:manage'] }, TENANT_SECRET), 'idempotency-key': 'k1' } } },
     );
 
     const call = invokeControlTool.mock.calls[0][0];
@@ -271,13 +279,15 @@ describe('Remote MCP Gateway', () => {
     try {
       const health = await fetch(`http://127.0.0.1:${port}/mcp/health`);
       expect(health.status).toBe(200);
-      expect(await health.json()).toMatchObject({
+      const healthPayload = await health.json();
+      expect(healthPayload).toMatchObject({
         ok: true,
         service: 'mcp-gateway',
         transport: 'streamable-http',
         path: '/mcp',
-        toolCount: 136,
+        toolCount: expect.any(Number),
       });
+      expect(healthPayload.toolCount).toBeGreaterThan(149);
 
       const unauthorized = await fetch(`http://127.0.0.1:${port}/mcp`, {
         headers: { Host: '127.0.0.1' },

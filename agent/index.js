@@ -17,6 +17,49 @@ import { webSearch } from '../integrations/web-search.js';
 import { buildOutreachDraft } from '../integrations/outreach-prep.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const activeRunControllers = new Map();
+
+function cancellationError() {
+  const error = new Error('Run cancelled');
+  error.name = 'AbortError';
+  return error;
+}
+
+function isCancellationRequested(runId, signal) {
+  if (signal?.aborted) return true;
+  try { return runs.get(runId)?.status === 'cancelling'; } catch { return false; }
+}
+
+function withRunCancellation(promise, runId, signal) {
+  let interval;
+  let abortHandler;
+  const cancelled = new Promise((_, reject) => {
+    const check = () => {
+      if (!isCancellationRequested(runId, signal)) return;
+      clearInterval(interval);
+      reject(cancellationError());
+    };
+    abortHandler = check;
+    interval = setInterval(check, 250);
+    interval.unref?.();
+    signal?.addEventListener('abort', check, { once: true });
+    check();
+  });
+  return Promise.race([promise, cancelled]).finally(() => {
+    clearInterval(interval);
+    if (abortHandler) signal?.removeEventListener('abort', abortHandler);
+  });
+}
+
+export function cancelRun(runId) {
+  const id = String(runId || '');
+  const controller = activeRunControllers.get(id);
+  if (!id || !controller) return { cancelled: false, reason: 'run_not_active', runId: id };
+  const row = runs.requestCancel(id);
+  if (!row || row.status !== 'cancelling') return { cancelled: false, reason: 'run_not_active', runId: id };
+  controller.abort();
+  return { cancelled: true, runId: id };
+}
 
 export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: providedRunId, allowedTools: allowedToolsOverride, maxSteps: maxStepsOverride } = {}) {
   const task = taskId ? tasks.get(taskId) : null;
@@ -28,6 +71,9 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
   else if (task) run = runs.start({ taskId: task.id });
   else run = runs.start({ taskId: 'ad-hoc' });
   if (!run) throw new Error('Failed to start run');
+  if (activeRunControllers.has(run.id)) throw new Error(`Run ${run.id} is already active`);
+  const runController = new AbortController();
+  activeRunControllers.set(run.id, runController);
 
   if (task) tasks.setStatus(task.id, 'running', { lastRunAt: new Date().toISOString() });
 
@@ -49,6 +95,10 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
 
   try {
     while (true) {
+      if (isCancellationRequested(run.id, runController.signal)) {
+        state.finished = true; state.finalStatus = 'cancelled'; state.finalError = null;
+        break;
+      }
       const elapsed = Date.now() - startedAt;
       if (elapsed > config.agent.totalTimeoutMs) throw new Error(`Total timeout exceeded (${config.agent.totalTimeoutMs} ms)`);
       if (state.steps.length >= maxSteps) throw new Error(`Max steps exceeded (${maxSteps})`);
@@ -65,10 +115,15 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
 
       let next;
       try {
-        next = await provider.nextAction({
+        next = await withRunCancellation(Promise.resolve().then(() => provider.nextAction({
           goal, history: { steps: state.steps }, observation, availableTools,
-        });
+          signal: runController.signal,
+        })), run.id, runController.signal);
       } catch (err) {
+        if (err?.name === 'AbortError' || isCancellationRequested(run.id, runController.signal)) {
+          state.finished = true; state.finalStatus = 'cancelled'; state.finalError = null;
+          break;
+        }
         dbErrors.record({ runId: run.id, level: 'error', message: `AI provider failed: ${err.message}`, stack: err.stack });
         state.steps.push({ tool: '(provider_error)', action: { tool: '(provider_error)', args: {} }, status: 'failed', errorMessage: err.message });
         state.retriesTotal++;
@@ -140,12 +195,21 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
         break;
       }
 
+      let humanApproved = false;
       if (isSensitive(action.tool, action.args)) {
         const approval = await enqueueApproval({ runId: run.id, tool: action.tool, args: action.args, reasoning: action.reasoning, goal });
         event({ type: 'awaiting_approval', approvalId: approval.id, tool: action.tool });
         runs.finish(run.id, { status: 'awaiting_approval' });
         if (task) tasks.setStatus(task.id, 'awaiting_approval');
-        const decision = await awaitApproval(approval.id);
+        let decision;
+        try { decision = await withRunCancellation(awaitApproval(approval.id), run.id, runController.signal); }
+        catch (err) {
+          if (err?.name === 'AbortError' || isCancellationRequested(run.id, runController.signal)) {
+            state.finished = true; state.finalStatus = 'cancelled'; state.finalError = null;
+            break;
+          }
+          throw err;
+        }
         if (decision !== 'approve') {
           const stepRow = steps.create({ runId: run.id, seq: state.steps.length + 1, action, reasoning: action.reasoning });
           steps.start(stepRow.id);
@@ -153,6 +217,7 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
           state.finished = true; state.finalStatus = 'failed'; state.finalError = `Human denied approval: ${decision}`;
           break;
         }
+        humanApproved = true;
       }
 
       const stepRow = steps.create({ runId: run.id, seq: state.steps.length + 1, action, reasoning: action.reasoning });
@@ -161,7 +226,7 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
 
       const execResult = await executeWithRetry(action, {
         stepId: stepRow.id, stepTimeoutMs: config.agent.stepTimeoutMs,
-        maxRetries: config.agent.maxRetriesPerStep, context: { taskId: task?.id, runId: run.id },
+        maxRetries: config.agent.maxRetriesPerStep, context: { taskId: task?.id, runId: run.id, humanApproved, signal: runController.signal },
       });
 
       if (execResult.ok) {
@@ -196,6 +261,10 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
           state.retriesTotal++;
         }
       }
+      if (isCancellationRequested(run.id, runController.signal)) {
+        state.finished = true; state.finalStatus = 'cancelled'; state.finalError = null;
+        break;
+      }
     }
 
     if (state.finalStatus === 'success') {
@@ -206,10 +275,19 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
       runs.finish(run.id, { status: 'failed', errorMessage: state.finalError });
       if (task) tasks.setStatus(task.id, 'failed', { lastStatus: 'failed', lastRunAt: new Date().toISOString(), errorMessage: state.finalError });
       notify({ level: 'error', subject: `Task failed: ${task?.name || goal.slice(0, 40)}`, body: state.finalError || '' });
+    } else if (state.finalStatus === 'cancelled') {
+      runs.finish(run.id, { status: 'cancelled', errorMessage: null });
+      if (task) tasks.setStatus(task.id, 'cancelled', { lastStatus: 'cancelled', lastRunAt: new Date().toISOString() });
     }
     event({ type: 'run_end', runId: run.id, status: state.finalStatus });
     return { runId: run.id, status: state.finalStatus, result: state.finalResult, error: state.finalError };
   } catch (err) {
+    if (err?.name === 'AbortError' || isCancellationRequested(run.id, runController.signal)) {
+      runs.finish(run.id, { status: 'cancelled', errorMessage: null });
+      if (task) tasks.setStatus(task.id, 'cancelled', { lastStatus: 'cancelled', lastRunAt: new Date().toISOString() });
+      event({ type: 'run_end', runId: run.id, status: 'cancelled' });
+      return { runId: run.id, status: 'cancelled', result: null, error: null };
+    }
     dbErrors.record({ runId: run.id, level: 'fatal', message: err.message, stack: err.stack });
     runs.finish(run.id, { status: 'failed', errorMessage: err.message });
     if (task) tasks.setStatus(task.id, 'failed', { lastStatus: 'failed', lastRunAt: new Date().toISOString(), errorMessage: err.message });
@@ -217,6 +295,7 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
     event({ type: 'run_end', runId: run.id, status: 'failed', error: err.message });
     return { runId: run.id, status: 'failed', error: err.message };
   } finally {
+    activeRunControllers.delete(run.id);
     runs.bumpSteps(run.id, { total: state.steps.length, done: state.steps.length, retries: state.retriesTotal });
   }
 }
@@ -597,6 +676,7 @@ export function classifyError(message) {
 async function executeWithRetry(action, { stepTimeoutMs, maxRetries, context }) {
   let lastErr = null;
   for (let attempt = 1; attempt <= maxRetries + 1; attempt++) {
+    if (isCancellationRequested(context?.runId, context?.signal)) throw cancellationError();
     try {
       const observation = await withTimeout(executeAction(action, context), stepTimeoutMs);
       return { ok: true, observation };
@@ -605,7 +685,7 @@ async function executeWithRetry(action, { stepTimeoutMs, maxRetries, context }) 
       const kind = classifyError(err.message);
       if (kind === 'stale_target') return { ok: false, error: err.message, permanent: false, staleTarget: true };
       if (kind === 'permanent') return { ok: false, error: err.message, permanent: true };
-      if (attempt <= maxRetries) await sleep(Math.min(2000 * 2 ** (attempt - 1), 8000));
+      if (attempt <= maxRetries) await withRunCancellation(sleep(Math.min(2000 * 2 ** (attempt - 1), 8000)), context?.runId, context?.signal);
     }
   }
   return { ok: false, error: lastErr?.message || 'unknown error', permanent: false };
@@ -615,7 +695,7 @@ function withTimeout(promise, ms) {
   const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`Step timed out after ${ms} ms`)), ms); });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
-async function executeAction(action, context = {}) {
+export async function executeAction(action, context = {}) {
   const { tool, args = {} } = action;
   switch (tool) {
     case 'browser_navigate': {
@@ -645,6 +725,19 @@ async function executeAction(action, context = {}) {
     case 'browser_wait_for_text': return browser.waitForText(args.text, args);
     case 'browser_wait_ms': return browser.waitMs(args.ms);
     case 'request_human_approval': return { approved: true, note: 'approval already granted in outer loop' };
+    case 'supervisor_get_capabilities': {
+      const { listDefaultSpecialists } = await import('../orchestration/objective-engine.js');
+      return { specialists: listDefaultSpecialists() };
+    }
+    case 'supervisor_execute_objective': {
+      if (context.humanApproved !== true) throw new Error('supervisor_execute_objective requires explicit human approval');
+      const { runObjective, buildObjectivePlanFromProposal } = await import('../orchestration/objective-engine.js');
+      const objective = String(args.objective || '').trim();
+      if (!objective) throw new Error('objective is required');
+      const maxSteps = Math.max(2, Math.min(Number(args.maxSteps) || 8, 12));
+      const plan = buildObjectivePlanFromProposal({ objective, proposedSteps: args.plan?.steps, maxSteps });
+      return runObjective({ objective, plan, taskId: context.taskId, resume: args.resume === true, maxSteps, approvedStepIds: [] }, {});
+    }
     case 'web_search': {
       return await webSearch({ query: args.query, maxResults: args.maxResults });
     }

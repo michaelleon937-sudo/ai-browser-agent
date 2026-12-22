@@ -7,7 +7,7 @@ const bearer = 'unit-test-control-bearer-token';
 const b64 = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
 function tenantToken(extra = {}) {
   const now = Math.floor(Date.now() / 1000);
-  const payload = b64({ iss: 'nexora-intelligence', aud: 'ai-browser-agent-control', typ: 'tenant', tenantId: 'test-tenant', sub: 'test-profile', jti: 'unit-jti', iat: now, exp: now + 300, ...extra });
+  const payload = b64({ iss: 'nexora-intelligence', aud: 'ai-browser-agent-control', typ: 'tenant', tenantId: 'test-tenant', sub: 'test-profile', capabilities: ['*'], jti: crypto.randomUUID(), iat: now, exp: now + 300, ...extra });
   const signature = createHmac('sha256', sharedKey).update(payload).digest('base64url');
   return `v1.${payload}.${signature}`;
 }
@@ -23,7 +23,18 @@ function toolRequest(tool, args = {}, options = {}) {
     body: JSON.stringify(args),
   });
 }
-const env = { CONTROL_TOKEN: bearer, NEXORA_AGENT_SHARED_SECRET: sharedKey };
+const consumedReplayIds = new Set();
+const replayGuard = {
+  idFromName: (name) => name,
+  get: (id) => ({
+    fetch: async () => {
+      if (consumedReplayIds.has(id)) return new Response('Token already used', { status: 409 });
+      consumedReplayIds.add(id);
+      return new Response('Accepted', { status: 201 });
+    },
+  }),
+};
+const env = { CONTROL_TOKEN: bearer, NEXORA_AGENT_SHARED_SECRET: sharedKey, REPLAY_GUARD: replayGuard };
 
 describe('Cloudflare browser execution Worker', () => {
   it('exposes a non-sensitive health endpoint', async () => {
@@ -148,6 +159,21 @@ describe('Cloudflare browser execution Worker', () => {
     const response = await worker.fetch(toolRequest('agent.health_check', {}, { bearer: 'wrong' }), env);
     expect(response.status).toBe(401);
   });
+  it('rejects a replayed signed tenant token', async () => {
+    const token = tenantToken({ capabilities: ['agent:manage'] });
+    const request = toolRequest('agent.health_check', {}, { token });
+    const first = await worker.fetch(request.clone(), { ...env, BROWSER: {} });
+    const second = await worker.fetch(request.clone(), { ...env, BROWSER: {} });
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(409);
+  });
+
+  it('enforces the signed token capability list before invoking a Control tool', async () => {
+    const token = tenantToken({ capabilities: [] });
+    const response = await worker.fetch(toolRequest('agent.health_check', {}, { token }), { ...env, BROWSER: {} });
+    expect(response.status).toBe(403);
+  });
+
   it('rejects a tenant token with an invalid signature', async () => {
     const token = `${tenantToken().split('.').slice(0, 2).join('.')}.invalid`;
     const response = await worker.fetch(toolRequest('agent.health_check', {}, { token }), env);
