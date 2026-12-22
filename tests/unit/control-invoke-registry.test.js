@@ -9,6 +9,8 @@ describe('control invoke registry', () => {
     expect(registered.has('supervisor.research')).toBe(true);
     expect(registered.has('supervisor.research.status')).toBe(true);
     expect(registered.has('miracle.radar.ingest')).toBe(true);
+    expect(registered.has('miracle.twin.sync_batch')).toBe(true);
+    expect(registered.has('miracle.radar.ingest_batch')).toBe(true);
     expect(expected.filter((t) => !registered.has(t))).toEqual([]);
   });
 

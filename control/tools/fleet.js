@@ -84,7 +84,8 @@ export const fleetTools = {
     };
   },
 
-  async 'fleet.boot'(args = {}) {
+  async 'fleet.boot'(args = {}, ctx = {}) {
+    if (!ctx.approvalVerified) throw Object.assign(new Error('fleet.boot requires a verified signed approval contract'), { status: 403 });
     const result = bootContinuousAgents({ timezone: args.timezone });
     return { ok: true, ...result };
   },
@@ -111,7 +112,8 @@ export const fleetTools = {
     };
   },
 
-  async 'fleet.tick'(args = {}) {
+  async 'fleet.tick'(args = {}, ctx = {}) {
+    if (!ctx.approvalVerified) throw Object.assign(new Error('fleet.tick requires a verified signed approval contract'), { status: 403 });
     const agentId = args.agentId || args.id;
     if (!agentId) {
       const err = new Error('agentId required');

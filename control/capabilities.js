@@ -6,8 +6,8 @@ export function requiredCapability(toolName) {
   if (name.startsWith('swarm.')) return 'fleet:orchestrate';
   if (name.startsWith('observability.')) return 'observability:read';
   if (name.startsWith('safety.')) return ['safety.kill', 'safety.revive'].includes(name) ? 'fleet:safety:operate' : 'fleet:safety:read';
-  if (name.startsWith('miracle.twin.')) return name === 'miracle.twin.update' ? 'client_twin:write' : 'client_twin:read';
-  if (name.startsWith('miracle.radar.')) return ['miracle.radar.run', 'miracle.radar.ingest'].includes(name) ? 'opportunity:write' : 'opportunity:read';
+  if (name.startsWith('miracle.twin.')) return ['miracle.twin.update', 'miracle.twin.sync_batch'].includes(name) ? 'client_twin:write' : 'client_twin:read';
+  if (name.startsWith('miracle.radar.')) return ['miracle.radar.run', 'miracle.radar.ingest', 'miracle.radar.ingest_batch'].includes(name) ? 'opportunity:write' : 'opportunity:read';
   if (name === 'miracle.auto_proposal') return 'proposals:create';
   if (name === 'miracle.heal_browser') return 'browser:repair';
   if (name === 'miracle.route_model') return 'model:route';

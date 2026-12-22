@@ -229,7 +229,7 @@ export async function invokeControlTool(opts = {}) {
     }
 
     if (requiresApproval(toolName) && !approvalVerified) consumeApproval();
-    const result = await runTool(toolName, args, { operatorId, requestId, source, tenantId, approvalVerified }, approvalVerified);
+    const result = await runTool(toolName, args, { operatorId, requestId, source, tenantId, approvalVerified, idempotencyKey }, approvalVerified);
     if (result && typeof result === 'object' && result.ok === false) {
       const err = new Error(result.error || result.message || `Tool ${toolName} reported ok=false`);
       err.status = Number.isInteger(result.status) && result.status >= 400 ? result.status : 502;

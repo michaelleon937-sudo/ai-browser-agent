@@ -122,7 +122,7 @@ export function ingestNexoraOpportunity(input = {}) {
   }
   const id = existing?.id || nanoid(10);
   const evidenceUrls = Array.isArray(input.evidenceUrls)
-    ? input.evidenceUrls.map((value) => String(value).trim()).filter((value) => /^https?:\/\//i.test(value)).slice(0, 20)
+    ? input.evidenceUrls.map((value) => String(value).trim()).filter((value) => value.startsWith('https://') || value.startsWith('http://')).slice(0, 20)
     : [];
   const opp = {
     ...(existing || {}),
@@ -151,12 +151,35 @@ export function ingestNexoraOpportunity(input = {}) {
   kv.set('miracle:radar:index', index.slice(0, 200));
   if (opp.clientId) {
     const twin = getOrCreateTwin({ clientId: opp.clientId, name: opp.clientName || opp.clientId, country: opp.country, sector: opp.sector });
+    const now = new Date().toISOString();
     const openOpportunities = [...new Set([...(twin.openOpportunities || []), id])].slice(0, 100);
-    updateTwin(opp.clientId, { name: opp.clientName || twin.name, country: opp.country || twin.country, sector: opp.sector || twin.sector, openOpportunities });
-    setNextBestAction(opp.clientId, { type: 'review_opportunity', summary: `Review ${opp.title}`, opportunityId: id, priority: opp.priority });
-    recordTwinEvent(opp.clientId, { type: 'nexora_opportunity_imported', opportunityId: id, externalId, source: 'nexora' });
+    const history = [{ id: nanoid(8), type: 'nexora_opportunity_imported', opportunityId: id, externalId, source: 'nexora', at: now }, ...(twin.history || [])].slice(0, 100);
+    updateTwin(opp.clientId, {
+      name: opp.clientName || twin.name,
+      country: opp.country || twin.country,
+      sector: opp.sector || twin.sector,
+      openOpportunities,
+      nextBestAction: { type: 'review_opportunity', summary: `Review ${opp.title}`, opportunityId: id, priority: opp.priority, at: now },
+      history,
+    }, { skipVector: true });
   }
   return { id, created: !existing, opportunity: opp };
+}
+
+
+export function ingestNexoraOpportunities(inputs = []) {
+  if (!Array.isArray(inputs) || inputs.length > 100) throw new Error('opportunities must be an array with at most 100 entries.');
+  const items = [];
+  const errors = [];
+  for (const input of inputs) {
+    try {
+      const result = ingestNexoraOpportunity(input);
+      items.push({ externalId: result.opportunity.externalId, id: result.id, created: result.created });
+    } catch (error) {
+      errors.push({ externalId: String(input?.externalId || '').slice(0, 160), error: error?.message || String(error) });
+    }
+  }
+  return { received: inputs.length, created: items.filter((item) => item.created).length, updated: items.filter((item) => !item.created).length, failed: errors.length, items, errors };
 }
 
 export function listRadarOpportunities({ limit = 20 } = {}) {

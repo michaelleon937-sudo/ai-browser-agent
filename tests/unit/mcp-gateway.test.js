@@ -91,6 +91,8 @@ const EXPECTED_MAPPINGS = [
   ['supervisor_research', 'supervisor.research'],
   ['supervisor_research_status', 'supervisor.research.status'],
   ['miracle_radar_ingest', 'miracle.radar.ingest'],
+  ['miracle_twin_sync_batch', 'miracle.twin.sync_batch'],
+  ['miracle_radar_ingest_batch', 'miracle.radar.ingest_batch'],
   ['crm_find_company', 'crm.find_company'],
   ['crm_find_contact', 'crm.find_contact'],
   ['crm_find_conversation', 'crm.find_conversation'],
@@ -142,8 +144,8 @@ describe('Remote MCP Gateway', () => {
     ({ MCP_TOOL_DEFINITIONS, createMcpServerInstance, mountMcp } = await import('../../mcp/server.js'));
   });
 
-  it('exposes exactly 152 MCP definitions', () => {
-    expect(MCP_TOOL_DEFINITIONS).toHaveLength(152);
+  it('exposes exactly 154 MCP definitions', () => {
+    expect(MCP_TOOL_DEFINITIONS).toHaveLength(154);
   });
 
   it('uses the exact MCP to Control mapping', () => {
@@ -167,6 +169,13 @@ describe('Remote MCP Gateway', () => {
     expect(controls.has('supervisor.research')).toBe(true);
     expect(controls.has('supervisor.research.status')).toBe(true);
     expect(controls.has('miracle.radar.ingest')).toBe(true);
+  });
+
+  it('registers batch sync and batch opportunity ingestion with bounded inputs', () => {
+    const twinSync = MCP_TOOL_DEFINITIONS.find((tool) => tool.mcpName === 'miracle_twin_sync_batch');
+    const radarBatch = MCP_TOOL_DEFINITIONS.find((tool) => tool.mcpName === 'miracle_radar_ingest_batch');
+    expect(twinSync.inputSchema.properties.clients.maxItems).toBe(100);
+    expect(radarBatch.inputSchema.properties.opportunities.maxItems).toBe(100);
   });
 
   it('uses closed object schemas and never exposes idempotencyKey as business input', () => {
@@ -200,7 +209,7 @@ describe('Remote MCP Gateway', () => {
   it('registers all MCP definitions with the MCP server', () => {
     createMcpServerInstance();
 
-    expect(registeredTools).toHaveLength(152);
+    expect(registeredTools).toHaveLength(154);
     expect(registeredTools.map((tool) => tool.name))
       .toEqual(MCP_TOOL_DEFINITIONS.map((definition) => definition.mcpName));
   });

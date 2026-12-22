@@ -17,6 +17,16 @@ describe('signed tenant capability authorization', () => {
     expect(authorizeCapability('outreach.send_approved', ['communications:approve']).allow).toBe(true);
   });
 
+  it('requires Client Twin write scope for Nexora batch sync', () => {
+    expect(authorizeCapability('miracle.twin.sync_batch', ['client_twin:read'])).toMatchObject({ allow: false, requiredCapability: 'client_twin:write' });
+    expect(authorizeCapability('miracle.twin.sync_batch', ['client_twin:write']).allow).toBe(true);
+  });
+
+  it('requires opportunity write scope for batch Radar imports', () => {
+    expect(authorizeCapability('miracle.radar.ingest_batch', ['opportunity:read'])).toMatchObject({ allow: false, requiredCapability: 'opportunity:write' });
+    expect(authorizeCapability('miracle.radar.ingest_batch', ['opportunity:write']).allow).toBe(true);
+  });
+
   it('requires opportunity write scope for Nexora Radar imports', () => {
     expect(authorizeCapability('miracle.radar.ingest', ['opportunity:read'])).toMatchObject({ allow: false, requiredCapability: 'opportunity:write' });
     expect(authorizeCapability('miracle.radar.ingest', ['opportunity:write']).allow).toBe(true);

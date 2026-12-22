@@ -39,6 +39,7 @@ export const ALLOWED_TOOLS = Object.freeze([
   'safety.audit', 'sdk.create_agent', 'sdk.list_agents', 'sdk.remove_agent', 'sdk.tool_schemas', 'miracle.twin.get', 'miracle.twin.update', 'miracle.twin.nba',
   'miracle.twin.list', 'miracle.twin.search', 'miracle.radar.run', 'miracle.radar.list', 'miracle.auto_proposal', 'miracle.heal_browser', 'miracle.route_model', 'agent.update_task',
   'agent.list_tasks', 'agent.cancel_task', 'github.create_repair_branch', 'github.create_pull_request', 'supervisor.execute_objective', 'supervisor.research', 'supervisor.research.status', 'miracle.radar.ingest',
+  'miracle.twin.sync_batch', 'miracle.radar.ingest_batch',
 ]);
 
 export const MUTATING_TOOLS = new Set([
@@ -55,12 +56,13 @@ export const MUTATING_TOOLS = new Set([
   'composio.xero.create_draft_invoice', 'fleet.boot', 'fleet.tick', 'swarm.plan', 'swarm.debate', 'learn.record_trajectory', 'learn.strategy', 'learn.calibrate',
   'learn.recover', 'obs.evaluate', 'obs.cost', 'domain.tenders.save', 'domain.graph.upsert', 'domain.graph.link', 'domain.regulatory.save', 'cloudflare.vector.upsert',
   'cloudflare.queue.tick', 'safety.kill', 'safety.revive', 'sdk.create_agent', 'sdk.remove_agent', 'miracle.twin.update', 'miracle.radar.run', 'miracle.auto_proposal',
-  'agent.update_task', 'agent.cancel_task', 'github.create_repair_branch', 'github.create_pull_request', 'supervisor.execute_objective', 'supervisor.research', 'miracle.radar.ingest',
+  'agent.update_task', 'agent.cancel_task', 'github.create_repair_branch', 'github.create_pull_request', 'supervisor.execute_objective', 'supervisor.research', 'miracle.radar.ingest', 'miracle.twin.sync_batch',
+  'miracle.radar.ingest_batch',
 ]);
 
 export const TOOLS_REQUIRING_APPROVAL = new Set([
-  'crm.send_invoice', 'project.start', 'browser.click', 'browser.type', 'github.modify_file', 'render.deploy', 'outreach.approve', 'outreach.send_approved',
-  'commercial.send_quote', 'commercial.convert_quote', 'commercial.approve_refund', 'commercial.process_refund', 'client_delivery.approve', 'client_delivery.send_approved', 'website.approve', 'website.prepare_production',
+  'crm.send_invoice', 'project.start', 'browser.click', 'browser.type', 'github.modify_file', 'render.deploy', 'outreach.approve', 'outreach.deny', 'outreach.send_approved',
+  'commercial.send_quote', 'commercial.convert_quote', 'commercial.approve_refund', 'commercial.process_refund', 'client_delivery.approve', 'client_delivery.deny', 'client_delivery.send_approved', 'website.approve', 'website.prepare_production',
   'website.prepare_deployment', 'website.deploy', 'website.rollback', 'creative.render', 'composio.hubspot.create_contact', 'composio.hubspot.update_contact', 'composio.calendar.create_event', 'composio.calendar.patch_event',
   'composio.calendar.delete_event', 'composio.xero.create_draft_invoice', 'crm.approve_invoice', 'payment.create', 'github.create_repair_branch', 'github.run_tests', 'github.create_pull_request', 'supervisor.execute_objective',
   'fleet.boot', 'fleet.tick', 'safety.revive', 'supervisor.run_journey',

@@ -35,7 +35,7 @@ export function getOrCreateTwin({ clientId, companyId, name, country, sector } =
   return twin;
 }
 
-export function updateTwin(clientId, patch = {}) {
+export function updateTwin(clientId, patch = {}, { skipVector = false } = {}) {
   const twin = getOrCreateTwin({ clientId });
   const next = {
     ...twin,
@@ -44,12 +44,14 @@ export function updateTwin(clientId, patch = {}) {
     updatedAt: new Date().toISOString(),
   };
   kv.set(`${TWIN_PREFIX}${clientId}`, next);
-  vectorUpsert({
-    id: clientId,
-    namespace: 'clients',
-    text: `${next.name} ${next.country || ''} ${next.sector || ''} ${JSON.stringify(next.preferences)}`,
-    metadata: { country: next.country, sector: next.sector },
-  });
+  if (!skipVector) {
+    vectorUpsert({
+      id: clientId,
+      namespace: 'clients',
+      text: `${next.name} ${next.country || ''} ${next.sector || ''} ${JSON.stringify(next.preferences)}`,
+      metadata: { country: next.country, sector: next.sector },
+    });
+  }
   return next;
 }
 
@@ -112,6 +114,49 @@ export function computeNextBestAction(clientId) {
 
   setNextBestAction(clientId, action);
   return action;
+}
+
+
+
+/** Sync Nexora prospect/client context into this tenant's Client Twins in bounded batches. */
+export function syncTwinsFromNexora(clients = []) {
+  if (!Array.isArray(clients) || clients.length > 100) throw new Error('clients must be an array with at most 100 entries.');
+  const twins = [];
+  const errors = [];
+  for (const input of clients) {
+    const clientId = String(input?.clientId || '').trim().slice(0, 160);
+    if (!clientId) { errors.push({ clientId: null, error: 'clientId is required.' }); continue; }
+    try {
+      const existing = getOrCreateTwin({ clientId });
+      const now = new Date().toISOString();
+      const history = [{ id: nanoid(8), type: 'nexora_client_synced', source: 'nexora', at: now }, ...(existing.history || [])].slice(0, 100);
+      const preferences = {
+        ...(input.preferences || {}),
+        identifiedNeed: String(input.identifiedNeed || '').slice(0, 1200) || undefined,
+        serviceFit: String(input.serviceFit || '').slice(0, 1200) || undefined,
+        pipelineStatus: String(input.pipelineStatus || '').slice(0, 80) || undefined,
+        leadScore: Number.isFinite(Number(input.leadScore)) ? Number(input.leadScore) : undefined,
+        leadGrade: String(input.leadGrade || '').slice(0, 8) || undefined,
+        source: 'nexora',
+      };
+      const twin = updateTwin(clientId, {
+        name: String(input.name || input.clientName || existing.name).slice(0, 200),
+        country: String(input.country || existing.country || '').slice(0, 100) || null,
+        sector: String(input.sector || existing.sector || '').slice(0, 120) || null,
+        website: String(input.website || existing.website || '').slice(0, 500) || null,
+        contact: { ...(existing.contact || {}), email: String(input.email || existing.contact?.email || '').slice(0, 250) || null, phone: String(input.phone || existing.contact?.phone || '').slice(0, 80) || null },
+        preferences,
+        riskFlags: Array.isArray(input.riskFlags) ? input.riskFlags.map((value) => String(value).slice(0, 120)).slice(0, 20) : (existing.riskFlags || []),
+        metadata: { ...(existing.metadata || {}), source: 'nexora', externalUpdatedAt: input.updatedAt || null },
+        lastInteractionAt: input.lastInteractionAt || existing.lastInteractionAt || null,
+        history,
+      }, { skipVector: true });
+      twins.push(twin);
+    } catch (error) {
+      errors.push({ clientId, error: error?.message || String(error) });
+    }
+  }
+  return { synced: twins.length, failed: errors.length, clientIds: twins.map((twin) => twin.id), errors, twins };
 }
 
 export function listTwins({ limit = 50 } = {}) {
