@@ -1,0 +1,38 @@
+version: 2.1
+jobs:
+  validate:
+    docker:
+      - image: cimg/node:20.19
+    resource_class: small
+    steps:
+      - checkout
+      - restore_cache:
+          keys:
+            - npm-v1-{{ checksum "package-lock.json" }}
+            - npm-v1-
+      - run:
+          name: Install locked dependencies without browser postinstall
+          command: npm ci --ignore-scripts
+      - run:
+          name: Build native SQLite dependency only
+          command: npm rebuild better-sqlite3
+      - save_cache:
+          key: npm-v1-{{ checksum "package-lock.json" }}
+          paths:
+            - ~/.npm
+      - run:
+          name: Unit tests
+          command: npm test
+      - run:
+          name: Production dependency audit
+          command: npm audit --omit=dev --audit-level=high
+      - run:
+          name: Check Worker and registry syntax
+          command: |
+            node --check cloudflare/fleet-api.js
+            node --check agents/registry.js
+            node --check agents/definitions-extra.js
+workflows:
+  nexora-ai-browser-agent-preview:
+    jobs:
+      - validate
