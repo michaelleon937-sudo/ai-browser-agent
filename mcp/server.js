@@ -8,6 +8,8 @@ import { hostHeaderValidation } from '@modelcontextprotocol/express';
 import { MCP_TOOL_DEFINITIONS } from './tools.js';
 import { mcpBearerAuth, isMcpTokenConfigured } from './auth.js';
 import { invokeControlTool } from '../control/invoke.js';
+import { LEGACY_TENANT } from '../database/index.js';
+import { resolveTenantIdentity } from '../control/tenant-auth.js';
 import { config } from '../config/index.js';
 
 function buildAllowedHosts() {
@@ -43,7 +45,7 @@ function createMcpServerInstance() {
         'Business workflow: TASK → DISCOVERY → PROSPECT QUALIFICATION → OPPORTUNITY ANALYSIS → SAMPLE GENERATION → PROPOSAL GENERATION → OUTREACH DRAFT → HUMAN APPROVAL → REPORT.',
         'Never attempt email/DM send, payments, tender submission, production deletion, or approval bypass — those tools are not registered.',
         'Mutating tools require an Idempotency-Key HTTP header on the MCP request.',
-        'Approval-gated tools still require approved=true when Control policy demands it.',
+        'Approval-gated tools require a short-lived signed Nexora approval contract in x-nexora-approval-contract or approvalContract.',
       ].join(' '),
     },
   );
@@ -65,13 +67,30 @@ function createMcpServerInstance() {
           null;
         // Strip client-supplied idempotencyKey from tool args so it is not treated as tool input noise
         const toolArgs = { ...(args || {}) };
+        const approvalContract = headers['x-nexora-approval-contract'] || headers['X-Nexora-Approval-Contract'] || toolArgs.approvalContract || null;
         delete toolArgs.idempotencyKey;
+        delete toolArgs.approvalContract;
+        delete toolArgs.approved;
+
+        let identity;
+        try {
+          identity = resolveTenantIdentity(headers, 'mcp-operator');
+        } catch (error) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: JSON.stringify({ ok: false, status: error.status || 401, error: error.message || 'Tenant authentication failed' }) }],
+          };
+        }
+        const tenantId = identity.tenantId || LEGACY_TENANT;
 
         const outcome = await invokeControlTool({
           toolName: def.controlName,
           args: toolArgs,
-          operatorId: 'mcp-operator',
+          operatorId: `mcp:${tenantId === LEGACY_TENANT ? LEGACY_TENANT : (identity.operatorId || tenantId)}`,
+          tenantId,
           idempotencyKey: idempotencyKey ? String(idempotencyKey) : null,
+          approvalContract,
+          capabilities: identity.capabilities || [],
           source: 'mcp',
         });
 

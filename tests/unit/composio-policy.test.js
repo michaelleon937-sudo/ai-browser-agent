@@ -17,11 +17,21 @@ describe('Composio Control policy', () => {
   it('requires approval for calendar and Xero draft writes', () => {
     expect(evaluatePolicy({ toolName: 'composio.calendar.create_event', args: {} }).allow).toBe(false);
     expect(evaluatePolicy({ toolName: 'composio.xero.create_draft_invoice', args: {} }).allow).toBe(false);
-    expect(evaluatePolicy({ toolName: 'composio.xero.create_draft_invoice', args: { approved: true } }).allow).toBe(true);
+    expect(evaluatePolicy({ toolName: 'composio.xero.create_draft_invoice', args: {}, approvalVerified: true }).allow).toBe(true);
   });
 
   it('denies arbitrary toolkit or unregistered operation names', () => {
     expect(evaluatePolicy({ toolName: 'composio.slack.send_message', args: { approved: true } }))
       .toMatchObject({ allow: false, status: 403 });
+  });
+});
+
+describe('objective execution policy', () => {
+  it('registers objective execution as a mutating, approval-gated control action', () => {
+    expect(evaluatePolicy({ toolName: 'supervisor.execute_objective', args: {} }))
+      .toMatchObject({ allow: false, status: 403 });
+    expect(requiresApproval('supervisor.execute_objective')).toBe(true);
+    expect(isMutatingTool('supervisor.execute_objective')).toBe(true);
+    expect(evaluatePolicy({ toolName: 'supervisor.execute_objective', args: {}, approvalVerified: true }).allow).toBe(true);
   });
 });

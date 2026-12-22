@@ -13,7 +13,7 @@ import { listToolSchemas, validateToolArgs, openApiFragment } from '../../sdk/to
 import {
   getOrCreateTwin, updateTwin, computeNextBestAction, listTwins, searchTwins, recordTwinEvent,
 } from '../../miracle/client-twin.js';
-import { runOpportunityRadar, listRadarOpportunities } from '../../miracle/opportunity-radar.js';
+import { runOpportunityRadar, listRadarOpportunities, ingestNexoraOpportunity } from '../../miracle/opportunity-radar.js';
 import { buildAutoProposal, getAutoProposal, listAutoProposals } from '../../miracle/auto-proposal.js';
 import { healBrowserFailure } from '../../miracle/self-healing-browser.js';
 import { routeModel, routeAndEstimateCost, logModelUsage } from '../../miracle/model-router.js';
@@ -82,7 +82,9 @@ export const safetyMiracleTools = {
     return { ok: true, twin: getOrCreateTwin(args) };
   },
   async 'miracle.twin.update'(args = {}) {
-    return { ok: true, twin: updateTwin(args.clientId || args.id, args) };
+    const { clientId, id, ...patch } = args;
+    if (!clientId && !id) throw new Error('clientId is required.');
+    return { ok: true, twin: updateTwin(clientId || id, patch) };
   },
   async 'miracle.twin.nba'(args = {}) {
     return { ok: true, action: computeNextBestAction(args.clientId || args.id) };
@@ -92,6 +94,10 @@ export const safetyMiracleTools = {
   },
   async 'miracle.twin.search'(args = {}) {
     return { ok: true, twins: searchTwins(args.query || '', { limit: args.limit }) };
+  },
+
+  async 'miracle.radar.ingest'(args = {}) {
+    return { ok: true, ...ingestNexoraOpportunity(args) };
   },
 
   async 'miracle.radar.run'(args = {}) {

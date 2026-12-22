@@ -34,28 +34,30 @@ export async function runContinuousAgentTick(agentId, context = {}) {
       // Memory agent: just touch second-brain snapshot and clean old signals if needed
       const { getSecondBrainSnapshot } = await import('./memory.js');
       result = { ok: true, snapshot: getSecondBrainSnapshot() };
-    } else if (agentId.startsWith('monitor-') || agentId.startsWith('mon-')) {
-      // Generic monitor: record a heartbeat signal; real scraping/search is delegated to research tools later
-      result = {
-        ok: true,
-        agentId,
-        note: 'Monitor tick completed (heartbeat). Wire web_search / browser for live data.',
-        at: new Date().toISOString(),
-      };
-      recordSignal({
-        agentId,
-        type: agentId.includes('client') ? 'client' : agentId.includes('opp') ? 'opportunity' : 'news',
-        summary: `Monitor tick: ${agent.name}`,
-        data: { heartbeat: true },
-        severity: 'info',
+    } else if (agent.continuous || agent.type === 'passive') {
+      const { getTaskIdForFleetAgent, bootContinuousAgents } = await import('./boot-continuous.js');
+      let taskId = getTaskIdForFleetAgent(agentId);
+      if (!taskId) {
+        bootContinuousAgents();
+        taskId = getTaskIdForFleetAgent(agentId);
+      }
+      if (!taskId) throw new Error(`No scheduled task is registered for continuous agent ${agentId}`);
+      const { runAgent } = await import('../agent/index.js');
+      const run = await runAgent({
+        taskId,
+        onEvent: (event) => emit('agent.progress', { agentId, taskId, event }),
       });
+      if (run.status !== 'success') throw new Error(run.error || `Continuous agent run ended with status ${run.status}`);
+      result = { ok: true, agentId, taskId, runId: run.runId, status: run.status, result: run.result };
+      if (agentId.includes('client')) {
+        recordSignal({ agentId, type: 'client', summary: `${agent.name} completed a client monitoring run`, data: { taskId, runId: run.runId }, severity: 'info' });
+      } else if (agentId.includes('tender') || agentId.includes('funding') || agentId.includes('opp')) {
+        recordSignal({ agentId, type: 'opportunity', summary: `${agent.name} completed an opportunity monitoring run`, data: { taskId, runId: run.runId }, severity: 'info' });
+      } else {
+        recordSignal({ agentId, type: 'news', summary: `${agent.name} completed a research monitoring run`, data: { taskId, runId: run.runId }, severity: 'info' });
+      }
     } else {
-      result = {
-        ok: true,
-        agentId,
-        note: 'Continuous tick — no specialized handler yet',
-        at: new Date().toISOString(),
-      };
+      result = { ok: true, agentId, note: 'Agent is not configured for continuous execution.', at: new Date().toISOString() };
     }
 
     markAgentIdle(agentId, result);

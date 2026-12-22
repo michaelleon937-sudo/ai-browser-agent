@@ -18,7 +18,7 @@ import { buildOutreachDraft } from '../integrations/outreach-prep.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: providedRunId } = {}) {
+export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: providedRunId, allowedTools: allowedToolsOverride, maxSteps: maxStepsOverride } = {}) {
   const task = taskId ? tasks.get(taskId) : null;
   const goal = providedGoal || task?.goal;
   if (!goal) throw new Error('runAgent requires either taskId or goal');
@@ -34,7 +34,9 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
   const event = typeof onEvent === 'function' ? onEvent : () => {};
   const startedAt = Date.now();
   const provider = getProvider();
-  const maxSteps = resolveAgentMaxSteps(task, goal);
+  const allowedToolNames = Array.isArray(allowedToolsOverride) ? new Set(allowedToolsOverride) : null;
+  const availableTools = filterAllowedActionTools(allowedToolsOverride);
+  const maxSteps = resolveAgentMaxSteps(task, goal, maxStepsOverride);
 
   const state = {
     runId: run.id, taskId: task?.id, goal, steps: [], observations: [],
@@ -64,7 +66,7 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
       let next;
       try {
         next = await provider.nextAction({
-          goal, history: { steps: state.steps }, observation, availableTools: ACTION_TOOLS,
+          goal, history: { steps: state.steps }, observation, availableTools,
         });
       } catch (err) {
         dbErrors.record({ runId: run.id, level: 'error', message: `AI provider failed: ${err.message}`, stack: err.stack });
@@ -86,6 +88,7 @@ export async function runAgent({ taskId, goal: providedGoal, onEvent, runId: pro
       }
 
       if (!isKnownTool(action.tool)) throw new Error(`AI returned unknown tool: ${action.tool}`);
+      if (allowedToolNames && !allowedToolNames.has(action.tool)) throw new Error(`Tool is not allowed for this run: ${action.tool}`);
 
       const searchGuard = applySearchRecoveryGuard(state, action);
       if (searchGuard?.softReject) {
@@ -231,7 +234,15 @@ export const MAX_ADAPTIVE_AGENT_STEPS = 200;
 export const STEPS_PER_REQUESTED_RESULT = 5;
 export const ADAPTIVE_STEP_BUDGET_BUFFER = 20;
 
-export function resolveAgentMaxSteps(task, goal) {
+export function filterAllowedActionTools(allowedTools) {
+  if (!Array.isArray(allowedTools)) return ACTION_TOOLS;
+  const allowed = new Set(allowedTools);
+  return ACTION_TOOLS.filter((tool) => allowed.has(tool.name));
+}
+
+export function resolveAgentMaxSteps(task, goal, override) {
+  const requested = Number(override);
+  if (Number.isFinite(requested) && requested > 0) return Math.min(MAX_ADAPTIVE_AGENT_STEPS, Math.max(1, Math.floor(requested)));
   const base = Number(config.agent.maxSteps) || 40;
   const source = task?.metadata?.maximumResults ?? task?.metadata?.maxResults;
   const fromMetadata = Number(source);

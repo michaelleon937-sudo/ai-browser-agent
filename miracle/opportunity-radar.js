@@ -4,7 +4,7 @@
 import { nanoid } from 'nanoid';
 import { kv } from '../database/index.js';
 import { listTenders, buildProposalOutline } from '../domain/tenders.js';
-import { listTwins, setNextBestAction, recordTwinEvent } from './client-twin.js';
+import { listTwins, getOrCreateTwin, updateTwin, setNextBestAction, recordTwinEvent } from './client-twin.js';
 import { recordSignal } from '../agents/memory.js';
 import { getRecentSignals } from '../agents/memory.js';
 
@@ -103,6 +103,60 @@ export function runOpportunityRadar({ country = null, limit = 10 } = {}) {
     count: top.length,
     opportunities: top,
   };
+}
+
+
+/**
+ * Import a Nexora opportunity into this tenant's Radar and link it to the Client Twin.
+ * Repeated imports of the same externalId update the existing record instead of duplicating it.
+ */
+export function ingestNexoraOpportunity(input = {}) {
+  const externalId = String(input.externalId || '').trim().slice(0, 160);
+  const title = String(input.title || '').trim().slice(0, 240);
+  if (!externalId || !title) throw new Error('externalId and title are required for opportunity ingestion.');
+  const index = kv.get('miracle:radar:index') || [];
+  let existing = null;
+  for (const candidateId of index) {
+    const candidate = kv.get(`${RADAR_PREFIX}${candidateId}`);
+    if (candidate?.source === 'nexora' && candidate.externalId === externalId) { existing = candidate; break; }
+  }
+  const id = existing?.id || nanoid(10);
+  const evidenceUrls = Array.isArray(input.evidenceUrls)
+    ? input.evidenceUrls.map((value) => String(value).trim()).filter((value) => /^https?:\/\//i.test(value)).slice(0, 20)
+    : [];
+  const opp = {
+    ...(existing || {}),
+    id,
+    externalId,
+    source: 'nexora',
+    type: 'nexora_opportunity',
+    title,
+    clientId: input.clientId ? String(input.clientId).slice(0, 160) : null,
+    clientName: String(input.clientName || '').trim().slice(0, 200) || null,
+    country: String(input.country || '').trim().slice(0, 100) || null,
+    sector: String(input.sector || '').trim().slice(0, 120) || null,
+    summary: String(input.summary || '').trim().slice(0, 4000),
+    stage: String(input.stage || 'discovered').slice(0, 80),
+    estimatedValue: Number.isFinite(Number(input.estimatedValue)) ? Number(input.estimatedValue) : null,
+    currency: String(input.currency || 'TZS').slice(0, 8),
+    priority: Math.min(10, Math.max(1, Number(input.priority) || 5)),
+    sourceUrl: evidenceUrls[0] || null,
+    evidenceUrls,
+    status: 'open',
+    importedAt: existing?.importedAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  kv.set(`${RADAR_PREFIX}${id}`, opp);
+  if (!index.includes(id)) index.unshift(id);
+  kv.set('miracle:radar:index', index.slice(0, 200));
+  if (opp.clientId) {
+    const twin = getOrCreateTwin({ clientId: opp.clientId, name: opp.clientName || opp.clientId, country: opp.country, sector: opp.sector });
+    const openOpportunities = [...new Set([...(twin.openOpportunities || []), id])].slice(0, 100);
+    updateTwin(opp.clientId, { name: opp.clientName || twin.name, country: opp.country || twin.country, sector: opp.sector || twin.sector, openOpportunities });
+    setNextBestAction(opp.clientId, { type: 'review_opportunity', summary: `Review ${opp.title}`, opportunityId: id, priority: opp.priority });
+    recordTwinEvent(opp.clientId, { type: 'nexora_opportunity_imported', opportunityId: id, externalId, source: 'nexora' });
+  }
+  return { id, created: !existing, opportunity: opp };
 }
 
 export function listRadarOpportunities({ limit = 20 } = {}) {
