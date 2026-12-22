@@ -1,14 +1,24 @@
 // browser/index.js
 // Thin wrapper around Playwright's Chromium, providing a stable, agent-facing
-// API. Keeps a single persistent browser + context + page alive across many
-// task runs (so cookies/sessions survive between tasks), with lazy launch and
-// safe re-launch if the browser process dies.
-
+// API.
+//
+// Session ownership is decided per call:
+//   - Inside withTenant(...), work runs against that tenant's own persistent
+//     context (browser/session-registry.js). Cookies and storage cannot cross
+//     tenants because each context is rooted in a separate profile directory.
+//   - Outside any tenant scope, the legacy single shared context is used, so
+//     single-tenant installs and existing callers keep working unchanged.
+//   - With BROWSER_TENANT_ISOLATION=0 the legacy shared context is always used.
+//
+// The tenant-aware path never falls back to the shared context. A call that
+// carries a tenant must be served by that tenant's session or fail.
 
 import { chromium } from 'playwright';
 import path from 'node:path';
 import fs from 'node:fs';
 import { config } from '../config/index.js';
+import { currentTenantId, withTenant, requireTenantId } from './tenant-context.js';
+import { withTenantPage, listSessions, closeAll as closeAllTenantSessions } from './session-registry.js';
 
 
 let browserInstance = null;
@@ -65,6 +75,12 @@ async function ensureLaunched() {
 }
 
 
+/** True when the caller has a tenant bound and isolation is enabled. */
+function tenantScoped() {
+  return config.browser.tenantIsolation && Boolean(currentTenantId());
+}
+
+
 function resolveTarget(page, target) {
   if (/^e\d+$/.test(String(target || ''))) {
     return page.locator(`[data-agent-ref="${target}"]`);
@@ -94,8 +110,20 @@ async function ensureTargetPresent(page, target) {
 
 
 async function withPage(fn) {
+  if (tenantScoped()) {
+    return withTenantPage(currentTenantId(), (page) => fn(page));
+  }
   const page = await ensureLaunched();
   return fn(page);
+}
+
+/** Run fn with this tenant's context, for operations that need the context. */
+async function withContext(fn) {
+  if (tenantScoped()) {
+    return withTenantPage(currentTenantId(), (_page, context) => fn(context));
+  }
+  await ensureLaunched();
+  return fn(contextInstance);
 }
 
 
@@ -262,28 +290,47 @@ const api = {
 
 
   async tabs() {
-    if (!contextInstance) return { tabs: [] };
-    const pages = contextInstance.pages();
-    return { tabs: pages.map((p, i) => ({ index: i, url: p.url() })) };
+    return withContext((context) => {
+      if (!context) return { tabs: [] };
+      const pages = context.pages();
+      return { tabs: pages.map((p, i) => ({ index: i, url: p.url() })) };
+    });
   },
 
 
   async newTab(url) {
-    await ensureLaunched();
-    const page = await contextInstance.newPage();
-    pageInstance = page;
+    const context = await withContext((c) => c);
+    if (!context) return { tabs: [] };
+    const page = await context.newPage();
+    // Track the newest tab as the active page for this scope only.
+    if (tenantScoped()) {
+      const { getSession } = await import('./session-registry.js');
+      const session = getSession(currentTenantId());
+      if (session) session.page = page;
+    } else {
+      pageInstance = page;
+    }
     if (url) await page.goto(url, { waitUntil: 'load', timeout: config.browser.navigationTimeoutMs });
     return api.getPageInfo();
   },
 
 
   async closeTab(index) {
-    if (!contextInstance) return { ok: false };
-    const pages = contextInstance.pages();
-    const target = typeof index === 'number' ? pages[index] : pages[pages.length - 1];
-    if (target) await target.close();
-    pageInstance = contextInstance.pages()[0] || null;
-    return { ok: true };
+    return withContext(async (context) => {
+      if (!context) return { ok: false };
+      const pages = context.pages();
+      const target = typeof index === 'number' ? pages[index] : pages[pages.length - 1];
+      if (target) await target.close();
+      const remaining = context.pages()[0] || null;
+      if (tenantScoped()) {
+        const { getSession } = await import('./session-registry.js');
+        const session = getSession(currentTenantId());
+        if (session) session.page = remaining;
+      } else {
+        pageInstance = remaining;
+      }
+      return { ok: true };
+    });
   },
 
 
@@ -317,12 +364,28 @@ const api = {
 
 
   async close() {
+    // Close only the caller's own scope. A tenant closing its session must not
+    // tear down other tenants' browsers.
+    if (tenantScoped()) {
+      const { closeTenant } = await import('./session-registry.js');
+      await closeTenant(currentTenantId());
+      return;
+    }
     try { if (contextInstance) await contextInstance.close(); } catch {}
     pageInstance = null;
     contextInstance = null;
     browserInstance = null;
   },
+
+  /** Tenant-scoped helpers. Not tool endpoints; used by transport and tests. */
+  tenant: {
+    withTenant,
+    requireTenantId,
+    currentTenantId,
+    listSessions,
+  },
 };
 
 
+export { withTenant, requireTenantId, currentTenantId, listSessions, closeAllTenantSessions };
 export default api;

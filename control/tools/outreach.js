@@ -53,19 +53,19 @@ export async function listPending(args = {}) {
   };
 }
 
-export async function approve(args = {}) {
+export async function approve(args = {}, ctx = {}) {
   const id = args.messageId || args.id;
   if (!id) {
     const err = new Error('messageId is required');
     err.status = 400;
     throw err;
   }
-  if (!args.approved) {
-    const err = new Error('outreach.approve requires approved=true (explicit operator confirmation)');
+  if (!ctx.approvalVerified) {
+    const err = new Error('outreach.approve requires a verified signed approval contract');
     err.status = 403;
     throw err;
   }
-  const result = approveOutreachMessage(id, { decidedBy: args.decidedBy || 'control' });
+  const result = approveOutreachMessage(id, { decidedBy: ctx.operatorId || 'control' });
   return {
     ok: true,
     status: result.message.status,
@@ -75,14 +75,19 @@ export async function approve(args = {}) {
   };
 }
 
-export async function deny(args = {}) {
+export async function deny(args = {}, ctx = {}) {
   const id = args.messageId || args.id;
   if (!id) {
     const err = new Error('messageId is required');
     err.status = 400;
     throw err;
   }
-  const result = denyOutreachMessage(id, { decidedBy: args.decidedBy || 'control' });
+  if (!ctx.approvalVerified) {
+    const err = new Error('outreach.deny requires a verified signed approval contract');
+    err.status = 403;
+    throw err;
+  }
+  const result = denyOutreachMessage(id, { decidedBy: ctx.operatorId || 'control' });
   return {
     ok: true,
     status: result.message.status,
@@ -92,19 +97,19 @@ export async function deny(args = {}) {
   };
 }
 
-export async function sendApproved(args = {}) {
+export async function sendApproved(args = {}, ctx = {}) {
   const id = args.messageId || args.id;
   if (!id) {
     const err = new Error('messageId is required');
     err.status = 400;
     throw err;
   }
-  if (!args.approved) {
-    const err = new Error('outreach.send_approved requires approved=true');
+  if (!ctx.approvalVerified) {
+    const err = new Error('outreach.send_approved requires a verified signed approval contract');
     err.status = 403;
     throw err;
   }
-  const idempotencyKey = args.idempotencyKey;
+  const idempotencyKey = ctx.idempotencyKey;
   if (!idempotencyKey) {
     const err = new Error('idempotencyKey is required');
     err.status = 400;
@@ -112,7 +117,7 @@ export async function sendApproved(args = {}) {
   }
   const result = await sendApprovedOutreach(id, {
     idempotencyKey,
-    decidedBy: args.decidedBy || 'control',
+    decidedBy: ctx.operatorId || 'control',
   });
   return {
     ok: result.sent,

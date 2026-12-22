@@ -75,7 +75,7 @@ export function removeDynamicAgent(id) {
  *   name: 'My Keyword Monitor',
  *   type: 'continuous',
  *   capabilities: ['research'],
- *   schedule: '0 */2 * * *',
+ *   schedule: '0 0,12 * * *',
  *   continuous: true,
  * });
  */

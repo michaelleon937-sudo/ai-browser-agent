@@ -43,33 +43,34 @@ export async function list(args = {}) {
     }),
   };
 }
-export async function approve(args = {}) {
-  if (!args.approved) {
-    const err = new Error('client_delivery.approve requires approved=true');
+export async function approve(args = {}, ctx = {}) {
+  if (!ctx.approvalVerified) {
+    const err = new Error('client_delivery.approve requires a verified signed approval contract');
     err.status = 403;
     throw err;
   }
-  const result = approveClientDelivery(requireId(args), { decidedBy: args.decidedBy || 'control' });
+  const result = approveClientDelivery(requireId(args), { decidedBy: ctx.operatorId || 'control' });
   return { ok: true, status: result.delivery.status, deliveryId: result.delivery.id, sent: false };
 }
-export async function deny(args = {}) {
-  const result = denyClientDelivery(requireId(args), { decidedBy: args.decidedBy || 'control' });
+export async function deny(args = {}, ctx = {}) {
+  if (!ctx.approvalVerified) throw Object.assign(new Error('client_delivery.deny requires a verified signed approval contract'), { status: 403 });
+  const result = denyClientDelivery(requireId(args), { decidedBy: ctx.operatorId || 'control' });
   return { ok: true, status: result.delivery.status, deliveryId: result.delivery.id, sent: false };
 }
-export async function sendApproved(args = {}) {
-  if (!args.approved) {
-    const err = new Error('client_delivery.send_approved requires approved=true');
+export async function sendApproved(args = {}, ctx = {}) {
+  if (!ctx.approvalVerified) {
+    const err = new Error('client_delivery.send_approved requires a verified signed approval contract');
     err.status = 403;
     throw err;
   }
-  if (!args.idempotencyKey) {
+  if (!ctx.idempotencyKey) {
     const err = new Error('idempotencyKey is required');
     err.status = 400;
     throw err;
   }
   const result = await sendApprovedClientDelivery(requireId(args), {
-    idempotencyKey: args.idempotencyKey,
-    decidedBy: args.decidedBy || 'control',
+    idempotencyKey: ctx.idempotencyKey,
+    decidedBy: ctx.operatorId || 'control',
   });
   return {
     ok: result.ok,

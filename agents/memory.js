@@ -1,6 +1,5 @@
 // agents/memory.js
-// Long-term memory for the multi-agent fleet ("second brain").
-// Uses existing kv_store + client_memory tables. Agents read/write shared context.
+// Durable long-term memory for the multi-agent fleet (second brain).
 
 import { kv, getDb } from '../database/index.js';
 import { nanoid } from 'nanoid';
@@ -10,71 +9,54 @@ const AGENT_PREFIX = 'fleet:agent-memory:';
 
 export const globalMemory = {
   get(key) {
-    return kv.get(`${GLOBAL_PREFIX}${key}`);
+    const stored = kv.get(`${GLOBAL_PREFIX}${key}`);
+    if (stored && typeof stored === 'object' && Object.prototype.hasOwnProperty.call(stored, 'value') && Object.prototype.hasOwnProperty.call(stored, 'updatedAt')) {
+      return stored.value;
+    }
+    return stored;
   },
   set(key, value, meta = {}) {
-    const existing = this.get(key) || {};
+    const existing = kv.get(`${GLOBAL_PREFIX}${key}`);
+    const existingValue = existing && typeof existing === 'object' && Object.prototype.hasOwnProperty.call(existing, 'value') ? existing.value : existing;
     kv.set(`${GLOBAL_PREFIX}${key}`, {
       value,
       updatedAt: new Date().toISOString(),
       ...meta,
-      previous: existing.value !== undefined ? { value: existing.value, at: existing.updatedAt } : undefined,
+      previous: existingValue !== undefined ? { value: existingValue, at: existing?.updatedAt || null } : undefined,
     });
   },
-  delete(key) {
-    kv.delete(`${GLOBAL_PREFIX}${key}`);
-  },
-  listKeys() {
-    return [];
-  },
+  delete(key) { kv.delete(`${GLOBAL_PREFIX}${key}`); },
+  listKeys() { return []; },
 };
 
 export function agentMemory(agentId) {
   const prefix = `${AGENT_PREFIX}${agentId}:`;
   return {
     get(key) {
-      return kv.get(`${prefix}${key}`);
+      const stored = kv.get(`${prefix}${key}`);
+      return stored && typeof stored === 'object' && Object.prototype.hasOwnProperty.call(stored, 'value') && Object.prototype.hasOwnProperty.call(stored, 'updatedAt') ? stored.value : stored;
     },
     set(key, value, meta = {}) {
-      kv.set(`${prefix}${key}`, {
-        value,
-        updatedAt: new Date().toISOString(),
-        agentId,
-        ...meta,
-      });
+      kv.set(`${prefix}${key}`, { value, updatedAt: new Date().toISOString(), agentId, ...meta });
     },
-    delete(key) {
-      kv.delete(`${prefix}${key}`);
-    },
+    delete(key) { kv.delete(`${prefix}${key}`); },
   };
 }
 
 export function recordSignal({ agentId, type, summary, data = {}, severity = 'info' }) {
-  const id = nanoid(10);
-  const signal = {
-    id,
-    agentId,
-    type,
-    summary,
-    data,
-    severity,
-    at: new Date().toISOString(),
-  };
-
-  const recent = globalMemory.get('recent-signals') || { items: [] };
-  const items = Array.isArray(recent.items) ? recent.items : Array.isArray(recent) ? recent : [];
+  const signal = { id: nanoid(10), agentId, type, summary, data, severity, at: new Date().toISOString() };
+  const recent = globalMemory.get('recent-signals');
+  const items = Array.isArray(recent) ? recent : [];
   globalMemory.set('recent-signals', [signal, ...items].slice(0, 200));
   globalMemory.set(`last-signal:${type}`, signal);
-
   return signal;
 }
 
 export function getRecentSignals({ type, limit = 20 } = {}) {
-  const recent = globalMemory.get('recent-signals') || { items: [] };
-  let items = recent.items || recent || [];
+  let items = globalMemory.get('recent-signals') || [];
   if (!Array.isArray(items)) items = [];
-  if (type) items = items.filter((s) => s.type === type);
-  return items.slice(0, limit);
+  if (type) items = items.filter((signal) => signal.type === type);
+  return items.slice(0, Math.max(0, Number(limit) || 0));
 }
 
 export function rememberClientFact({ companyId, contactId, prospectId, key, value, source = 'fleet', confidence = 'INFERRED' }) {
@@ -88,19 +70,15 @@ export function rememberClientFact({ companyId, contactId, prospectId, key, valu
     return { id, key, value };
   } catch {
     globalMemory.set(`client-fact:${companyId || prospectId || 'unknown'}:${key}`, { value, source, confidence });
-    return { key, value };
+    return { key, value, storedIn: 'kv' };
   }
 }
 
 export function getClientFacts({ companyId, prospectId, limit = 50 } = {}) {
   try {
-    if (companyId) {
-      return getDb().prepare('SELECT * FROM client_memory WHERE company_id = ? ORDER BY updated_at DESC LIMIT ?').all(companyId, limit);
-    }
-    if (prospectId) {
-      return getDb().prepare('SELECT * FROM client_memory WHERE prospect_id = ? ORDER BY updated_at DESC LIMIT ?').all(prospectId, limit);
-    }
-  } catch {}
+    if (companyId) return getDb().prepare('SELECT * FROM client_memory WHERE company_id = ? ORDER BY updated_at DESC LIMIT ?').all(companyId, limit);
+    if (prospectId) return getDb().prepare('SELECT * FROM client_memory WHERE prospect_id = ? ORDER BY updated_at DESC LIMIT ?').all(prospectId, limit);
+  } catch { /* older databases fall back to the KV-backed second brain */ }
   return [];
 }
 

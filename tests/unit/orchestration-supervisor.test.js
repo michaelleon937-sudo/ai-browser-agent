@@ -126,6 +126,33 @@ describe('autonomous business journey integration', () => {
     expect(result.state).toBe(SUPERVISOR_STATES.COMPLETED);
   });
 
+  it('does not report deferred research as completed when no executor is configured', async () => {
+    const result = await runAutonomousJourney({
+      body: 'research competitors for our brand',
+      goal: 'research competitors',
+    });
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe(SUPERVISOR_STATES.STOPPED);
+    expect(result.stepResults.some((step) => step.capability === CAPABILITIES.RESEARCH && step.status === 'deferred')).toBe(true);
+    expect(result.deliveryPrepared).toBe(false);
+    expect(result.sent).toBe(false);
+  });
+
+  it('stops when QA fails and no supported repair path exists', async () => {
+    const result = await runAutonomousJourney(
+      { body: 'Please design 10 social media posts for our brand', goal: 'social media design' },
+      {
+        executors: {
+          [CAPABILITIES.QA]: async () => ({ ok: false, qa: { passed: false, issues: ['missing review'] } }),
+        },
+      },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.state).toBe(SUPERVISOR_STATES.STOPPED);
+    expect(result.failure.reason).toMatch(/quality assurance failed/i);
+    expect(result.deliveryPrepared).toBe(false);
+  });
+
   it('accepts injected executors for external tools', async () => {
     let called = false;
     const result = await runAutonomousJourney(
