@@ -1,4 +1,6 @@
-import { describe,it,expect } from 'vitest';
+import { describe,it,expect,vi } from 'vitest';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { classifyObjective,planObjective,validateObjectivePlan,buildObjectivePlanFromProposal,listDefaultSpecialists,listObjectivePlanningTools } from '../../orchestration/objective-engine.js';
 describe('objective-driven orchestration',()=>{
  it('classifies objectives',()=>{expect(classifyObjective('qualify this prospect and present the best offer')).toBe('CLIENT_REVENUE');expect(classifyObjective('increase revenue and close more sales')).toBe('REVENUE_GROWTH');});
@@ -7,6 +9,10 @@ describe('objective-driven orchestration',()=>{
 });
 describe('specialist objective execution',()=>{
  it('creates a local speculative website sample through the registered website specialist',async()=>{
+  // CI runners do not have the production /data mount; reload config after
+  // pointing website samples at a writable temporary directory.
+  process.env.WEBSITE_SAMPLES_DIR = join(tmpdir(), 'ai-browser-agent-test-website-samples');
+  vi.resetModules();
   const { runObjective } = await import('../../orchestration/objective-engine.js');
   const plan=planObjective({objective:'Build a responsive website for a boutique hotel',businessName:'Sample Hotel'});
   expect(plan.steps[0].tool).toBe('website.generate');
