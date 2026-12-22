@@ -1,0 +1,130 @@
+// Runtime registry for bounded specialist execution.
+// Agents are capabilities with explicit tool and permission contracts; registering
+// a specialist never grants it access to tools outside its allowlist.
+
+const ID_PATTERN = /^[a-z][a-z0-9_-]{1,63}$/;
+
+function normalizeAgent(input = {}) {
+  const id = String(input.id || '').trim();
+  const capabilities = [...new Set((input.capabilities || []).map((v) => String(v).trim()).filter(Boolean))];
+  const allowedTools = [...new Set((input.allowedTools || []).map((v) => String(v).trim()).filter(Boolean))];
+  const handlers = input.handlers && typeof input.handlers === 'object' ? { ...input.handlers } : {};
+  if (!ID_PATTERN.test(id)) throw new Error('Agent id must be 2-64 lowercase alphanumeric, underscore, or hyphen characters');
+  if (!capabilities.length) throw new Error(`Agent ${id} must declare at least one capability`);
+  if (!allowedTools.length) throw new Error(`Agent ${id} must declare an explicit tool allowlist`);
+  for (const tool of allowedTools) {
+    if (typeof handlers[tool] !== 'function') throw new Error(`Agent ${id} has no handler for allowed tool ${tool}`);
+  }
+  const maxConcurrent = Number(input.maxConcurrent ?? 1);
+  if (!Number.isInteger(maxConcurrent) || maxConcurrent < 1 || maxConcurrent > 16) {
+    throw new Error(`Agent ${id} maxConcurrent must be an integer from 1 to 16`);
+  }
+  return Object.freeze({
+    id,
+    name: String(input.name || id),
+    description: String(input.description || ''),
+    capabilities: Object.freeze(capabilities),
+    allowedTools: Object.freeze(allowedTools),
+    deniedTools: Object.freeze([...(input.deniedTools || [])].map(String)),
+    requiresApprovalFor: Object.freeze([...(input.requiresApprovalFor || [])].map(String)),
+    maxConcurrent,
+    handlers: Object.freeze(handlers),
+  });
+}
+
+export function createAgentRegistry(initialAgents = []) {
+  const agents = new Map();
+  const active = new Map();
+
+  function register(definition, { replace = false } = {}) {
+    const agent = normalizeAgent(definition);
+    if (agents.has(agent.id) && !replace) throw new Error(`Agent already registered: ${agent.id}`);
+    if (agents.has(agent.id) && (active.get(agent.id) || 0) > 0) throw new Error(`Cannot replace active agent: ${agent.id}`);
+    agents.set(agent.id, agent);
+    if (!active.has(agent.id)) active.set(agent.id, 0);
+    return describe(agent);
+  }
+
+  function unregister(id) {
+    const agent = agents.get(String(id));
+    if (!agent) return false;
+    if ((active.get(agent.id) || 0) > 0) throw new Error(`Cannot unregister active agent: ${agent.id}`);
+    agents.delete(agent.id);
+    active.delete(agent.id);
+    return true;
+  }
+
+  function get(id) {
+    const agent = agents.get(String(id));
+    return agent ? describe(agent) : null;
+  }
+
+  function list() {
+    return [...agents.values()].map(describe).sort((a, b) => a.id.localeCompare(b.id));
+  }
+
+  function find({ capability, tool } = {}) {
+    return [...agents.values()]
+      .filter((agent) => (!capability || agent.capabilities.includes(capability))
+        && (!tool || agent.allowedTools.includes(tool)))
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map(describe);
+  }
+
+  function resolve({ capability, tool } = {}) {
+    const match = [...agents.values()]
+      .filter((agent) => agent.capabilities.includes(capability) && agent.allowedTools.includes(tool))
+      .sort((a, b) => a.id.localeCompare(b.id))[0];
+    return match ? match.id : null;
+  }
+
+  function authorize(agentId, tool) {
+    const agent = agents.get(String(agentId));
+    if (!agent) return { allowed: false, reason: 'unknown specialist' };
+    if (agent.deniedTools.includes(tool)) return { allowed: false, reason: 'tool explicitly denied' };
+    if (!agent.allowedTools.includes(tool)) return { allowed: false, reason: 'tool is outside specialist allowlist' };
+    if (typeof agent.handlers[tool] !== 'function') return { allowed: false, reason: 'tool handler unavailable' };
+    if ((active.get(agent.id) || 0) >= agent.maxConcurrent) return { allowed: false, reason: 'specialist concurrency limit reached', retryable: true };
+    return { allowed: true, requiresApproval: agent.requiresApprovalFor.includes(tool) };
+  }
+
+  async function execute(agentId, tool, args = {}, context = {}) {
+    const agent = agents.get(String(agentId));
+    const permission = authorize(agentId, tool);
+    if (!permission.allowed) {
+      const error = new Error(permission.reason);
+      error.code = permission.retryable ? 'AGENT_BUSY' : 'AGENT_TOOL_DENIED';
+      error.retryable = Boolean(permission.retryable);
+      throw error;
+    }
+    if (permission.requiresApproval && context.approved !== true) {
+      const error = new Error(`Explicit human approval is required for ${agent.id}.${tool}`);
+      error.code = 'AGENT_APPROVAL_REQUIRED';
+      error.requiresHumanApproval = true;
+      throw error;
+    }
+    active.set(agent.id, (active.get(agent.id) || 0) + 1);
+    try {
+      return await agent.handlers[tool](args, { ...context, agentId: agent.id, requiresApproval: permission.requiresApproval });
+    } finally {
+      active.set(agent.id, Math.max(0, (active.get(agent.id) || 1) - 1));
+    }
+  }
+
+  function describe(agent) {
+    return {
+      id: agent.id,
+      name: agent.name,
+      description: agent.description,
+      capabilities: [...agent.capabilities],
+      allowedTools: [...agent.allowedTools],
+      deniedTools: [...agent.deniedTools],
+      requiresApprovalFor: [...agent.requiresApprovalFor],
+      maxConcurrent: agent.maxConcurrent,
+      active: active.get(agent.id) || 0,
+    };
+  }
+
+  for (const agent of initialAgents) register(agent);
+  return Object.freeze({ register, unregister, get, list, find, resolve, authorize, execute });
+}

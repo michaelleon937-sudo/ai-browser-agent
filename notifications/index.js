@@ -29,6 +29,14 @@ function getMailer() {
 
 
 export async function notify({ level = 'info', subject, body = '' }) {
+  // Test runs must never contact real webhook or SMTP destinations by default.
+  // Unit tests that mock the transport may opt in explicitly.
+  if (config.env === 'test' && process.env.ALLOW_TEST_NOTIFICATIONS !== 'true') {
+    console.log(`[notify:test-suppressed] ${subject} — ${body?.slice(0, 200)}`);
+    try { notificationsRepo.record({ level, subject, body, channel: 'test-log', ok: true }); } catch {}
+    return { sent: false, reason: 'external notifications are disabled in test mode' };
+  }
+
   const jobs = [];
 
 

@@ -10,7 +10,7 @@ import {
 } from '../../orchestration/supervisor.js';
 import { selectCapabilities } from '../../orchestration/capabilities.js';
 import { classifyInboundMessage } from '../../integrations/message-classification.js';
-import { planObjective, validateObjectivePlan } from '../../orchestration/objective-engine.js';
+import { planObjective, validateObjectivePlan, runObjective, DEFAULT_AGENT_REGISTRY } from '../../orchestration/objective-engine.js';
 
 export const supervisorTools = {
   async 'supervisor.classify'(args = {}) {
@@ -25,7 +25,7 @@ export const supervisorTools = {
       const plan = planObjective({ objective: args.objective || args.goal || args.body, prospectId: args.prospectId, businessName: args.businessName, maxSteps: args.maxSteps });
       const validation = validateObjectivePlan(plan);
       if (!validation.ok) throw new Error(validation.reason);
-      return { ok: true, objectiveDriven: true, plan, validation };
+      return { ok: true, objectiveDriven: true, plan, validation, specialists: DEFAULT_AGENT_REGISTRY.list() };
     }
     const classification = args.classification
       ? { classification: args.classification, extracted: args.extracted || {} }
@@ -36,6 +36,23 @@ export const supervisorTools = {
       goal: args.goal || args.body,
     });
     return { ok: true, plan, capabilities: plan.capabilities };
+  },
+  async 'supervisor.execute_objective'(args = {}) {
+    if (args.approved !== true) throw new Error('supervisor.execute_objective requires explicit approval (approved=true)');
+    const result = await runObjective({
+      objective: args.objective || args.goal || args.body,
+      plan: args.plan,
+      taskId: args.taskId,
+      resume: args.resume === true,
+      approvedStepIds: args.approvedStepIds || [],
+      prospectId: args.prospectId,
+      businessName: args.businessName,
+      maxSteps: args.maxSteps,
+    }, {
+      maxConcurrency: args.maxConcurrency,
+      maxRetries: args.maxRetries,
+    });
+    return result;
   },
   async 'supervisor.run_journey'(args = {}) {
     // Never auto-approve external send from control unless explicit approved=true
@@ -50,12 +67,6 @@ export const supervisorTools = {
         businessName: args.businessName,
         maxSteps: args.maxSteps,
         approved: Boolean(args.approved),
-        maxSteps: args.maxSteps,
-        approved: Boolean(args.approved),
-        objectiveDriven: args.objectiveDriven === true,
-        objective: args.objective || args.goal || args.body,
-        prospectId: args.prospectId,
-        businessName: args.businessName,
       },
       { maxRepairAttempts: args.maxRepairAttempts },
     );
@@ -70,6 +81,8 @@ export const supervisorTools = {
         requestedService: args.requestedService,
         goal: args.goal,
       }),
+      specialists: DEFAULT_AGENT_REGISTRY.list(),
+      agentCount: DEFAULT_AGENT_REGISTRY.list().length,
       lifecycleStates: Object.values(LIFECYCLE_STATES),
       commandCenter: commandCenterQuestions(),
     };

@@ -1,6 +1,6 @@
 // database/index.js
-// Data access layer on top of better-sqlite3. Single file DB (config.database.path),
-// WAL mode for concurrent dashboard reads while the agent writes.
+// Data access layer on top of better-sqlite3. Each verified tenant receives an
+// isolated SQLite file; the existing configured database remains the legacy partition.
 // Exposes small, purpose-built repositories rather than a generic ORM so the
 // rest of the codebase stays easy to audit.
 
@@ -11,36 +11,160 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { nanoid } from 'nanoid';
 import { config } from '../config/index.js';
+import { currentTenantId, isValidTenantId } from '../browser/tenant-context.js';
+
+// Idempotency rows written before tenant scoping existed carry this tenant, so
+// a replay of an old key still finds its original row instead of re-executing.
+export const LEGACY_TENANT = 'legacy';
 
 
-let db = null;
+const dbByTenant = new Map();
 
+function currentTaskTenantId() {
+  return currentTenantId() || LEGACY_TENANT;
+}
+
+function databasePathForTenant(tenantId) {
+  if (config.database.path === ':memory:' || tenantId === LEGACY_TENANT) {
+    return config.database.path;
+  }
+  return path.join(path.dirname(config.database.path), 'tenants', tenantId, path.basename(config.database.path));
+}
+
+function initializeDatabase(db, tenantId) {
+  // Rebuild legacy tables before schema.sql creates indexes that depend on
+  // tenant_id. Existing shared data remains in the legacy database file.
+  migrateTaskTenantScope(db);
+  migrateIdempotencyTenantScope(db);
+
+  const schemaPath = fileURLToPath(new URL('./schema.sql', import.meta.url));
+  db.exec(fs.readFileSync(schemaPath, 'utf8'));
+
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT OR IGNORE INTO tasks (id, tenant_id, name, goal, status, created_at, updated_at)
+    VALUES ('ad-hoc', ?, 'Ad-hoc run', '(ad-hoc — goal supplied at run time)', 'idle', ?, ?)
+  `).run(tenantId, now, now);
+}
+
+function registerTenantDatabase(tenantId) {
+  const registryDb = tenantId === LEGACY_TENANT
+    ? dbByTenant.get(LEGACY_TENANT)
+    : getDbForTenant(LEGACY_TENANT);
+  const now = new Date().toISOString();
+  registryDb.prepare(`
+    INSERT OR IGNORE INTO tenant_registry (tenant_id, created_at, updated_at)
+    VALUES (?, ?, ?)
+  `).run(tenantId, now, now);
+}
+
+function getDbForTenant(tenantId) {
+  if (!isValidTenantId(tenantId)) {
+    throw new Error('Invalid tenant identifier for database partition');
+  }
+  if (dbByTenant.has(tenantId)) return dbByTenant.get(tenantId);
+
+  const databasePath = databasePathForTenant(tenantId);
+  if (databasePath !== ':memory:') {
+    fs.mkdirSync(path.dirname(databasePath), { recursive: true });
+  }
+  const connection = new Database(databasePath);
+  dbByTenant.set(tenantId, connection);
+  try {
+    connection.pragma('journal_mode = WAL');
+    connection.pragma('foreign_keys = ON');
+    initializeDatabase(connection, tenantId);
+    registerTenantDatabase(tenantId);
+    return connection;
+  } catch (error) {
+    dbByTenant.delete(tenantId);
+    try { connection.close(); } catch {}
+    throw error;
+  }
+}
 
 export function getDb() {
-  if (db) return db;
-  fs.mkdirSync(path.dirname(config.database.path), { recursive: true });
-  db = new Database(config.database.path);
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
+  return getDbForTenant(currentTaskTenantId());
+}
+
+export function closeDb() {
+  for (const connection of dbByTenant.values()) {
+    try { connection.close(); } catch {}
+  }
+  dbByTenant.clear();
+}
+
+export function migrate() {
+  const tenantId = currentTaskTenantId();
+  const db = getDbForTenant(tenantId);
+  initializeDatabase(db, tenantId);
+  registerTenantDatabase(tenantId);
   return db;
 }
 
-
-export function closeDb() {
-  if (db) { db.close(); db = null; }
+/**
+ * Add tenant ownership to scheduled/objective tasks without reassigning legacy
+ * rows. Existing tasks remain in the legacy namespace; newly-created tasks are
+ * attributed to the verified AsyncLocalStorage tenant.
+ */
+function migrateTaskTenantScope(db = getDb()) {
+  const exists = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='tasks'").get();
+  if (!exists) return;
+  const columns = db.prepare('PRAGMA table_info(tasks)').all();
+  if (!columns.some((column) => column.name === 'tenant_id')) {
+    db.exec("ALTER TABLE tasks ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'legacy'");
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_tenant_next_run ON tasks (tenant_id, next_run_at)');
 }
 
+/**
+ * Scope idempotency keys per tenant.
+ *
+ * The original table made idempotency_key globally UNIQUE and every MCP call
+ * was attributed to the single hardcoded operator 'mcp-operator'. A key
+ * replayed by tenant B therefore collided with tenant A's row: B was either
+ * handed A's stored result (cross-tenant read) or rejected as a conflict,
+ * depending on the request hash. The key has to be unique per tenant instead.
+ *
+ * SQLite cannot drop a UNIQUE constraint in place, so the table is rebuilt.
+ * Existing rows are preserved and attributed to a legacy tenant, so a replay
+ * of a key issued before this change still finds its original row.
+ */
+function migrateIdempotencyTenantScope(db = getDb()) {
+  const exists = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='control_idempotency'")
+    .get();
+  // Fresh database: schema.sql will create the table with tenant_id already.
+  if (!exists) return;
 
-export function migrate() {
-  const schemaPath = fileURLToPath(new URL('./schema.sql', import.meta.url));
-  const sql = fs.readFileSync(schemaPath, 'utf8');
-  getDb().exec(sql);
+  const columns = db.prepare('PRAGMA table_info(control_idempotency)').all();
+  if (columns.some((c) => c.name === 'tenant_id')) return;
 
-  const now = new Date().toISOString();
-  getDb().prepare(`
-    INSERT OR IGNORE INTO tasks (id, name, goal, status, created_at, updated_at)
-    VALUES ('ad-hoc', 'Ad-hoc run', '(ad-hoc — goal supplied at run time)', 'idle', ?, ?)
-  `).run(now, now);
+  db.exec(`
+    BEGIN;
+    CREATE TABLE control_idempotency_new (
+      id                TEXT PRIMARY KEY,
+      tenant_id         TEXT NOT NULL DEFAULT 'legacy',
+      idempotency_key   TEXT NOT NULL,
+      operator_id       TEXT NOT NULL,
+      tool_name         TEXT NOT NULL,
+      request_hash      TEXT NOT NULL,
+      status            TEXT NOT NULL,
+      result            TEXT,
+      created_at        TEXT NOT NULL,
+      updated_at        TEXT NOT NULL,
+      UNIQUE (tenant_id, idempotency_key)
+    );
+    INSERT INTO control_idempotency_new
+      (id, tenant_id, idempotency_key, operator_id, tool_name, request_hash, status, result, created_at, updated_at)
+      SELECT id, 'legacy', idempotency_key, operator_id, tool_name, request_hash, status, result, created_at, updated_at
+      FROM control_idempotency;
+    DROP TABLE control_idempotency;
+    ALTER TABLE control_idempotency_new RENAME TO control_idempotency;
+    CREATE INDEX IF NOT EXISTS idx_control_idempotency_tool ON control_idempotency (tool_name);
+    CREATE INDEX IF NOT EXISTS idx_control_idempotency_tenant ON control_idempotency (tenant_id, idempotency_key);
+    COMMIT;
+  `);
 }
 
 
@@ -49,17 +173,24 @@ export const tasks = {
   create({ name, goal, cronExpression, timezone, metadata }) {
     const id = nanoid(12);
     const now = new Date().toISOString();
+    const tenantId = currentTaskTenantId();
     getDb().prepare(`
-      INSERT INTO tasks (id, name, goal, cron_expression, timezone, status, metadata_json, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, 'idle', ?, ?, ?)
-    `).run(id, name, goal, cronExpression || null, timezone || null, JSON.stringify(metadata || {}), now, now);
+      INSERT INTO tasks (id, tenant_id, name, goal, cron_expression, timezone, status, metadata_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?)
+    `).run(id, tenantId, name, goal, cronExpression || null, timezone || null, JSON.stringify(metadata || {}), now, now);
     return tasks.get(id);
   },
   get(id) {
-    return getDb().prepare('SELECT * FROM tasks WHERE id = ?').get(id);
+    return getDb().prepare('SELECT * FROM tasks WHERE id = ? AND tenant_id = ?').get(id, currentTaskTenantId());
   },
   list({ limit = 100 } = {}) {
-    return getDb().prepare('SELECT * FROM tasks ORDER BY created_at DESC LIMIT ?').all(limit);
+    return getDb().prepare('SELECT * FROM tasks WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?')
+      .all(currentTaskTenantId(), limit);
+  },
+  listTenantIds() {
+    return getDbForTenant(LEGACY_TENANT)
+      .prepare('SELECT tenant_id FROM tenant_registry ORDER BY tenant_id')
+      .all().map((row) => row.tenant_id);
   },
   update(id, { name, goal, cronExpression, timezone, nextRunAt, metadata } = {}) {
     const current = tasks.get(id);
@@ -68,7 +199,7 @@ export const tasks = {
       UPDATE tasks SET
         name = ?, goal = ?, cron_expression = ?, timezone = ?, next_run_at = ?,
         metadata_json = ?, updated_at = ?
-      WHERE id = ?
+      WHERE id = ? AND tenant_id = ?
     `).run(
       name ?? current.name,
       goal ?? current.goal,
@@ -78,6 +209,7 @@ export const tasks = {
       metadata ? JSON.stringify(metadata) : current.metadata_json,
       new Date().toISOString(),
       id,
+      currentTaskTenantId(),
     );
     return tasks.get(id);
   },
@@ -86,7 +218,7 @@ export const tasks = {
     if (!current) return null;
     getDb().prepare(`
       UPDATE tasks SET status = ?, last_run_at = ?, last_status = ?, error_message = ?, updated_at = ?
-      WHERE id = ?
+      WHERE id = ? AND tenant_id = ?
     `).run(
       status,
       extra.lastRunAt ?? current.last_run_at,
@@ -94,23 +226,27 @@ export const tasks = {
       extra.errorMessage ?? null,
       new Date().toISOString(),
       id,
+      currentTaskTenantId(),
     );
+    return tasks.get(id);
   },
   setNextRun(id, nextRunAt) {
-    getDb().prepare('UPDATE tasks SET next_run_at = ?, updated_at = ? WHERE id = ?')
-      .run(nextRunAt, new Date().toISOString(), id);
+    getDb().prepare('UPDATE tasks SET next_run_at = ?, updated_at = ? WHERE id = ? AND tenant_id = ?')
+      .run(nextRunAt, new Date().toISOString(), id, currentTaskTenantId());
   },
   dueForRun(nowIso) {
     return getDb().prepare(`
       SELECT * FROM tasks
-      WHERE cron_expression IS NOT NULL
+      WHERE tenant_id = ?
+        AND cron_expression IS NOT NULL
         AND next_run_at IS NOT NULL
         AND next_run_at <= ?
       ORDER BY next_run_at ASC
-    `).all(nowIso);
+    `).all(currentTaskTenantId(), nowIso);
   },
   remove(id) {
-    getDb().prepare('DELETE FROM tasks WHERE id = ?').run(id);
+    getDb().prepare('DELETE FROM tasks WHERE id = ? AND tenant_id = ?')
+      .run(id, currentTaskTenantId());
   },
 };
 
@@ -134,6 +270,10 @@ export const runs = {
   },
   listRecent({ limit = 50 } = {}) {
     return getDb().prepare('SELECT * FROM runs ORDER BY started_at DESC LIMIT ?').all(limit);
+  },
+  requestCancel(id) {
+    getDb().prepare("UPDATE runs SET status = 'cancelling' WHERE id = ? AND status IN ('running', 'awaiting_approval', 'cancelling')").run(id);
+    return runs.get(id);
   },
   finish(id, { status, result, errorMessage }) {
     getDb().prepare(`
@@ -725,15 +865,16 @@ export const operatorAuditLog = {
 };
 
 export const controlIdempotency = {
-  create({ idempotencyKey, operatorId, toolName, requestHash, status, result }) {
+  create({ idempotencyKey, operatorId, toolName, requestHash, status, result, tenantId }) {
     const id = nanoid(14);
     const now = new Date().toISOString();
     getDb().prepare(`
       INSERT INTO control_idempotency
-        (id, idempotency_key, operator_id, tool_name, request_hash, status, result, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, tenant_id, idempotency_key, operator_id, tool_name, request_hash, status, result, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       id,
+      tenantId || LEGACY_TENANT,
       idempotencyKey,
       operatorId,
       toolName,
@@ -743,23 +884,29 @@ export const controlIdempotency = {
       now,
       now,
     );
-    return controlIdempotency.getByKey(idempotencyKey);
+    return controlIdempotency.getByKey(idempotencyKey, tenantId);
   },
-  getByKey(key) {
-    return getDb().prepare('SELECT * FROM control_idempotency WHERE idempotency_key = ?').get(key);
+  // Scoped lookup: a key resolves only inside the tenant that issued it, so one
+  // tenant can never observe another tenant's stored result.
+  getByKey(key, tenantId) {
+    return getDb()
+      .prepare('SELECT * FROM control_idempotency WHERE idempotency_key = ? AND tenant_id = ?')
+      .get(key, tenantId || LEGACY_TENANT);
   },
-  update(key, { status, result }) {
-    const current = controlIdempotency.getByKey(key);
+  update(key, { status, result }, tenantId) {
+    const current = controlIdempotency.getByKey(key, tenantId);
     if (!current) return null;
     getDb().prepare(`
-      UPDATE control_idempotency SET status = ?, result = ?, updated_at = ? WHERE idempotency_key = ?
+      UPDATE control_idempotency SET status = ?, result = ?, updated_at = ?
+      WHERE idempotency_key = ? AND tenant_id = ?
     `).run(
       status !== undefined ? status : current.status,
       result !== undefined ? JSON.stringify(result) : current.result,
       new Date().toISOString(),
       key,
+      tenantId || LEGACY_TENANT,
     );
-    return controlIdempotency.getByKey(key);
+    return controlIdempotency.getByKey(key, tenantId);
   },
 };
 
@@ -1118,3 +1265,112 @@ export {
 
 
 export { clientDeliveries, clientDeliveryAttempts } from './client-delivery-store.js';
+
+
+// ── tenant-scoped episodic agent memory ────────────────────────────
+function sanitizeAgentMemoryText(value, maxLength = 2000) {
+  return String(value ?? '')
+    .replace(/(api[_-]?key|token|secret|password)\s*[:=]\s*[^\s,;]+/gi, '$1=[REDACTED]')
+    .replace(/Bearer\s+[^\s]+/gi, 'Bearer [REDACTED]')
+    .slice(0, maxLength);
+}
+
+function parseAgentEpisode(row) {
+  if (!row) return null;
+  let toolSequence = [];
+  let quality = {};
+  try { toolSequence = JSON.parse(row.tool_sequence_json || '[]'); } catch {}
+  try { quality = JSON.parse(row.quality_json || '{}'); } catch {}
+  return {
+    id: row.id,
+    tenantId: row.tenant_id,
+    taskId: row.task_id,
+    objective: row.objective,
+    objectiveType: row.objective_type,
+    status: row.status,
+    planner: row.planner,
+    toolSequence,
+    resultSummary: row.result_summary,
+    qualityStatus: row.quality_status,
+    quality,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export const agentMemory = {
+  recordEpisode({ id, taskId, objective, objectiveType, status, planner, toolSequence = [], resultSummary, qualityStatus, quality = {} } = {}) {
+    if (!id || !objective) throw new Error('episode id and objective are required');
+    if (!status) throw new Error('episode status is required');
+    const now = new Date().toISOString();
+    const tenantId = currentTaskTenantId();
+    const safeTools = [...new Set((Array.isArray(toolSequence) ? toolSequence : [])
+      .map((tool) => sanitizeAgentMemoryText(tool, 100)).filter(Boolean))].slice(0, 40);
+    const qualitySnapshot = {
+      status: sanitizeAgentMemoryText(qualityStatus || quality.status || 'UNKNOWN', 40),
+      verifiedStepCount: Math.max(0, Number(quality.verifiedStepCount) || 0),
+      expectedStepCount: Math.max(0, Number(quality.expectedStepCount) || 0),
+      issueCount: Array.isArray(quality.issues) ? quality.issues.length : Math.max(0, Number(quality.issueCount) || 0),
+    };
+    getDb().prepare(`
+      INSERT INTO agent_episodes
+        (id, tenant_id, task_id, objective, objective_type, status, planner, tool_sequence_json, result_summary, quality_status, quality_json, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        task_id = excluded.task_id,
+        objective = excluded.objective,
+        objective_type = excluded.objective_type,
+        status = excluded.status,
+        planner = excluded.planner,
+        tool_sequence_json = excluded.tool_sequence_json,
+        result_summary = excluded.result_summary,
+        quality_status = excluded.quality_status,
+        quality_json = excluded.quality_json,
+        updated_at = excluded.updated_at
+      WHERE agent_episodes.tenant_id = excluded.tenant_id
+    `).run(
+      String(id), tenantId, taskId || null,
+      sanitizeAgentMemoryText(objective, 2000),
+      objectiveType ? sanitizeAgentMemoryText(objectiveType, 80) : null,
+      sanitizeAgentMemoryText(status, 40),
+      planner ? sanitizeAgentMemoryText(planner, 100) : null,
+      JSON.stringify(safeTools),
+      sanitizeAgentMemoryText(resultSummary, 500),
+      qualitySnapshot.status,
+      JSON.stringify(qualitySnapshot),
+      now, now,
+    );
+    return this.getEpisode(String(id));
+  },
+
+  getEpisode(id) {
+    return parseAgentEpisode(getDb().prepare(
+      'SELECT * FROM agent_episodes WHERE id = ? AND tenant_id = ?',
+    ).get(String(id), currentTaskTenantId()));
+  },
+
+  listEpisodes({ objectiveType, status, limit = 100 } = {}) {
+    const clauses = ['tenant_id = ?'];
+    const params = [currentTaskTenantId()];
+    if (objectiveType) { clauses.push('objective_type = ?'); params.push(String(objectiveType)); }
+    if (status) { clauses.push('status = ?'); params.push(String(status)); }
+    params.push(Math.max(1, Math.min(Number(limit) || 100, 500)));
+    return getDb().prepare(
+      `SELECT * FROM agent_episodes WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC LIMIT ?`,
+    ).all(...params).map(parseAgentEpisode);
+  },
+
+  recallEpisodes({ objective, objectiveType, limit = 5 } = {}) {
+    const tokens = new Set((String(objective || '').toLowerCase().match(/[a-z0-9]{3,}/g) || []).slice(0, 40));
+    return this.listEpisodes({ limit: 200 }).map((episode) => {
+      const priorTokens = new Set((episode.objective.toLowerCase().match(/[a-z0-9]{3,}/g) || []).slice(0, 80));
+      let score = objectiveType && episode.objectiveType === objectiveType ? 4 : 0;
+      for (const token of tokens) if (priorTokens.has(token)) score += 1;
+      if (episode.status === 'COMPLETED') score += 0.5;
+      if (episode.qualityStatus === 'PASSED') score += 0.5;
+      return { ...episode, relevanceScore: score };
+    }).filter((episode) => episode.relevanceScore > 0)
+      .sort((a, b) => b.relevanceScore - a.relevanceScore || String(b.updatedAt).localeCompare(String(a.updatedAt)))
+      .slice(0, Math.max(1, Math.min(Number(limit) || 5, 20)));
+  },
+};

@@ -25,6 +25,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { nanoid } from 'nanoid';
 import { config } from '../config/index.js';
+import { currentTenantId } from '../browser/tenant-context.js';
 
 
 const STATUS = 'SPECULATIVE_SAMPLE';
@@ -57,7 +58,13 @@ export function resolveSampleDir(id) {
   if (!isValidSampleId(id)) {
     throw new Error('Invalid website sample id');
   }
-  const root = path.resolve(config.storage.websiteSamplesDir);
+  const baseRoot = path.resolve(config.storage.websiteSamplesDir);
+  const tenantId = currentTenantId();
+  // Preserve the existing legacy directory; non-legacy tenant assets live in
+  // a tenant-specific subtree so a valid sample ID cannot cross partitions.
+  const root = tenantId && tenantId !== 'legacy'
+    ? path.resolve(baseRoot, 'tenants', tenantId)
+    : baseRoot;
   const dir = path.resolve(root, id);
   if (dir !== root && !dir.startsWith(root + path.sep)) {
     throw new Error('Resolved sample path escapes the samples root');
