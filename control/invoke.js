@@ -7,11 +7,14 @@ import { evaluatePolicy, isMutatingTool, isForbiddenTool } from './policy.js';
 import { recordAudit } from './audit.js';
 import {
   hashRequest,
+  legacyHashRequest,
   lookupIdempotency,
   beginIdempotency,
   completeIdempotency,
   parseStoredResult,
 } from './idempotency.js';
+import { LEGACY_TENANT } from '../database/index.js';
+import { withTenant } from '../browser/tenant-context.js';
 import { agentTools } from './tools/agent.js';
 import { browserTools } from './tools/browser.js';
 import { githubTools } from './tools/github.js';
@@ -64,7 +67,15 @@ async function runTool(toolName, args, ctx) {
     err.status = policy.status || 403;
     throw err;
   }
-  return TOOLS[toolName](args, ctx);
+  // Bind the tenant for the duration of the tool call. Browser tools reach
+  // the session registry through AsyncLocalStorage rather than taking a tenant
+  // argument, so without this binding every tool would use the shared legacy
+  // context and tenant isolation would silently not apply. The legacy tenant is
+  // left unbound so single-tenant installs keep their existing behaviour.
+  if (!ctx.tenantId || ctx.tenantId === LEGACY_TENANT) {
+    return TOOLS[toolName](args, ctx);
+  }
+  return withTenant(ctx.tenantId, () => TOOLS[toolName](args, ctx));
 }
 
 export async function invokeControlTool(opts = {}) {
@@ -74,13 +85,17 @@ export async function invokeControlTool(opts = {}) {
   const requestId = opts.requestId || nanoid(12);
   const idempotencyKey = opts.idempotencyKey || null;
   const source = opts.source || 'control';
+  // Idempotency keys are unique per tenant, so the tenant must be known before
+  // any lookup or insert. A call with no tenant is attributed to LEGACY_TENANT
+  // rather than silently sharing the default operator's key space.
+  const tenantId = opts.tenantId || LEGACY_TENANT;
   const auditBase = {
     operatorId,
     toolName,
     requestId,
     idempotencyKey,
     action: `tool:${toolName}`,
-    details: { source },
+    details: { source, tenantId },
   };
 
   if (!toolName) {
@@ -97,7 +112,14 @@ export async function invokeControlTool(opts = {}) {
     };
   }
 
+  let idempotencyStarted = false;
   try {
+    const preflight = evaluatePolicy({ toolName, args });
+    if (!preflight.allow) {
+      recordAudit({ ...auditBase, status: 'rejected', details: { ...auditBase.details, reason: preflight.reason } });
+      return { ok: false, status: preflight.status || 403, body: { ok: false, error: preflight.reason, requestId } };
+    }
+
     if (isMutatingTool(toolName)) {
       if (!idempotencyKey) {
         recordAudit({
@@ -111,9 +133,49 @@ export async function invokeControlTool(opts = {}) {
           body: { ok: false, error: 'Idempotency-Key header is required for mutating tools', requestId },
         };
       }
-      const existing = lookupIdempotency(idempotencyKey);
+      const existing = lookupIdempotency(idempotencyKey, tenantId);
       if (existing) {
         const parsed = parseStoredResult(existing);
+        const requestHash = hashRequest(toolName, args);
+        const legacyHash = legacyHashRequest(toolName, args);
+        if (existing.tool_name !== toolName
+          || (existing.request_hash !== requestHash && existing.request_hash !== legacyHash)) {
+          recordAudit({
+            ...auditBase,
+            status: 'rejected',
+            details: { ...auditBase.details, idempotencyId: existing.id, reason: 'idempotency key conflicts with a different tool or payload' },
+          });
+          return {
+            ok: false,
+            status: 409,
+            body: { ok: false, error: 'Idempotency key already belongs to a different tool or request payload', code: 'IDEMPOTENCY_KEY_CONFLICT', requestId },
+          };
+        }
+        if (existing.status === 'started') {
+          recordAudit({ ...auditBase, status: 'replay_in_progress', details: { ...auditBase.details, idempotencyId: existing.id } });
+          return {
+            ok: false,
+            status: 409,
+            body: { ok: false, replayed: true, error: 'The original request is still in progress; inspect its outcome before retrying', code: 'IDEMPOTENCY_IN_PROGRESS', requestId },
+          };
+        }
+        if (existing.status === 'failed' || parsed.result?.ok === false) {
+          const previousError = parsed.result?.error || parsed.result?.message || 'previous attempt failed';
+          recordAudit({ ...auditBase, status: 'replay_failed', details: { ...auditBase.details, idempotencyId: existing.id } });
+          return {
+            ok: false,
+            status: 409,
+            body: { ok: false, replayed: true, error: `Previous attempt failed: ${previousError}. Review external state before using a new idempotency key.`, code: 'IDEMPOTENCY_PREVIOUSLY_FAILED', requestId },
+          };
+        }
+        if (existing.status !== 'completed') {
+          recordAudit({ ...auditBase, status: 'rejected', details: { ...auditBase.details, idempotencyId: existing.id, reason: 'unknown idempotency state' } });
+          return {
+            ok: false,
+            status: 409,
+            body: { ok: false, replayed: true, error: `Unsupported idempotency state: ${existing.status}`, code: 'IDEMPOTENCY_STATE_UNKNOWN', requestId },
+          };
+        }
         recordAudit({
           ...auditBase,
           status: 'replayed',
@@ -125,17 +187,26 @@ export async function invokeControlTool(opts = {}) {
           body: { ok: true, replayed: true, tool: toolName, requestId, result: parsed.result },
         };
       }
-      beginIdempotency({
+      const started = beginIdempotency({
         idempotencyKey,
         operatorId,
         toolName,
         requestHash: hashRequest(toolName, args),
+        tenantId,
       });
+      if (!started) throw new Error('Failed to create the idempotency record');
+      idempotencyStarted = true;
     }
 
-    const result = await runTool(toolName, args, { operatorId, requestId, source });
+    const result = await runTool(toolName, args, { operatorId, requestId, source, tenantId });
+    if (result && typeof result === 'object' && result.ok === false) {
+      const err = new Error(result.error || result.message || `Tool ${toolName} reported ok=false`);
+      err.status = Number.isInteger(result.status) && result.status >= 400 ? result.status : 502;
+      err.code = result.code || 'TOOL_EXECUTION_FAILED';
+      throw err;
+    }
     if (isMutatingTool(toolName) && idempotencyKey) {
-      completeIdempotency(idempotencyKey, { status: 'completed', result });
+      completeIdempotency(idempotencyKey, { status: 'completed', result }, tenantId);
     }
     recordAudit({
       ...auditBase,
@@ -149,8 +220,20 @@ export async function invokeControlTool(opts = {}) {
       body: { ok: true, tool: toolName, requestId, result },
     };
   } catch (err) {
-    if (isMutatingTool(toolName) && idempotencyKey && lookupIdempotency(idempotencyKey)) {
-      completeIdempotency(idempotencyKey, { status: 'failed', result: { error: err.message } });
+    if (isMutatingTool(toolName) && idempotencyKey && idempotencyStarted) {
+      try {
+        const existing = lookupIdempotency(idempotencyKey, tenantId);
+        const currentHash = hashRequest(toolName, args);
+        const legacyHash = legacyHashRequest(toolName, args);
+        if (existing?.status === 'started'
+          && existing.tool_name === toolName
+          && (existing.request_hash === currentHash || existing.request_hash === legacyHash)) {
+          completeIdempotency(idempotencyKey, { status: 'failed', result: { error: err.message } }, tenantId);
+        }
+      } catch {
+        // Preserve the original failure. An unresolved idempotency row remains
+        // fail-closed as "started" and cannot be replayed as a success.
+      }
     }
     const status = err.status || 500;
     recordAudit({

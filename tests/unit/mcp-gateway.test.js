@@ -9,6 +9,8 @@ const invokeControlTool = vi.fn(async ({ toolName, args, idempotencyKey, source 
 }));
 
 const registeredTools = [];
+let signTenantToken;
+const TENANT_SECRET = 'mcp-tenant-secret-for-unit-tests-at-least-32-bytes';
 
 vi.mock('../../control/invoke.js', () => ({
   invokeControlTool,
@@ -131,6 +133,8 @@ describe('Remote MCP Gateway', () => {
     registeredTools.length = 0;
     invokeControlTool.mockClear();
     process.env.CONTROL_TOKEN = 'mcp-test-token';
+    process.env.NEXORA_AGENT_SHARED_SECRET = TENANT_SECRET;
+    ({ signTenantToken } = await import('../../control/tenant-auth.js'));
 
     ({ MCP_TOOL_DEFINITIONS, createMcpServerInstance, mountMcp } = await import('../../mcp/server.js'));
   });
@@ -198,16 +202,50 @@ describe('Remote MCP Gateway', () => {
 
     await createTask.handler(
       { name: 'MCP task', goal: 'test' },
-      { requestInfo: { headers: { 'idempotency-key': 'mcp-idem-1' } } },
+      { requestInfo: { headers: { 'idempotency-key': 'mcp-idem-1', 'x-nexora-tenant-token': signTenantToken({ tenantId: 'legacy' }, TENANT_SECRET) } } },
     );
 
     expect(invokeControlTool).toHaveBeenCalledWith({
       toolName: 'agent.create_task',
       args: { name: 'MCP task', goal: 'test' },
-      operatorId: 'mcp-operator',
+      // Operator is now derived from the tenant instead of the single
+      // hardcoded 'mcp-operator', so idempotency and audit records can be
+      // attributed per tenant. No tenant header means the legacy tenant.
+      operatorId: 'mcp:legacy',
+      tenantId: 'legacy',
       idempotencyKey: 'mcp-idem-1',
       source: 'mcp',
     });
+  });
+
+  it('propagates the verified tenant token, not a tenant value from tool args', async () => {
+    invokeControlTool.mockClear();
+    createMcpServerInstance();
+    const createTask = registeredTools.find((tool) => tool.name === 'agent_create_task');
+
+    await createTask.handler(
+      { name: 'MCP task', goal: 'test', tenantId: 'attacker-tenant' },
+      { requestInfo: { headers: { 'x-nexora-tenant-token': signTenantToken({ tenantId: 'tenant-a' }, TENANT_SECRET), 'idempotency-key': 'k1' } } },
+    );
+
+    const call = invokeControlTool.mock.calls[0][0];
+    expect(call.tenantId).toBe('tenant-a');
+    expect(call.operatorId).toBe('mcp:tenant-a');
+    // A tenant supplied inside tool args must never win.
+    expect(call.args.tenantId).toBe('attacker-tenant');
+  });
+
+  it('rejects unsigned tenant headers rather than trusting them', async () => {
+    invokeControlTool.mockClear();
+    createMcpServerInstance();
+    const createTask = registeredTools.find((tool) => tool.name === 'agent_create_task');
+
+    await createTask.handler(
+      { name: 'MCP task', goal: 'test' },
+      { requestInfo: { headers: { 'x-tenant-id': '../../etc', 'idempotency-key': 'k2' } } },
+    );
+
+    expect(invokeControlTool).not.toHaveBeenCalled();
   });
 
   it('uses CONTROL_TOKEN bearer authentication for /mcp while leaving /mcp/health unauthenticated', async () => {

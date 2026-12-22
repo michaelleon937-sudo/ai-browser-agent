@@ -25,3 +25,13 @@ describe('Composio Control policy', () => {
       .toMatchObject({ allow: false, status: 403 });
   });
 });
+
+describe('objective execution policy', () => {
+  it('registers objective execution as a mutating, approval-gated control action', () => {
+    expect(evaluatePolicy({ toolName: 'supervisor.execute_objective', args: {} }))
+      .toMatchObject({ allow: false, status: 403 });
+    expect(requiresApproval('supervisor.execute_objective')).toBe(true);
+    expect(isMutatingTool('supervisor.execute_objective')).toBe(true);
+    expect(evaluatePolicy({ toolName: 'supervisor.execute_objective', args: { approved: true } }).allow).toBe(true);
+  });
+});

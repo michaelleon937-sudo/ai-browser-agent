@@ -26,14 +26,36 @@ import { scheduleTask, unscheduleTask } from '../scheduler/index.js';
 import { listPending, listAll as listApprovals, recordDecision } from '../agent/approval.js';
 import { config } from '../config/index.js';
 import { createControlRouter } from '../control/index.js';
+import { buildA2AAgentCard } from '../control/a2a.js';
 import { mountMcp } from '../mcp/server.js';
 import { mountPaymentWebhooks } from '../integrations/payments/webhooks.js';
+import { withTenant, isValidTenantId } from '../browser/tenant-context.js';
 import { isValidSampleId, resolveSampleDir } from '../integrations/website-gen.js';
 import { ingestWebsiteLead } from '../integrations/website-leads.js';
 
 
 let server = null;
 
+
+export function dashboardTenantMiddleware(_req, res, next) {
+  if (!process.env.NEXORA_AGENT_SHARED_SECRET) return next();
+
+  if (!config.dashboard.user || !config.dashboard.pass) {
+    return res.status(503).json({
+      ok: false,
+      error: 'DASHBOARD_USER and DASHBOARD_PASS are required when tenant authentication is enabled',
+    });
+  }
+
+  const tenantId = String(process.env.DASHBOARD_TENANT_ID || '').trim();
+  if (!isValidTenantId(tenantId)) {
+    return res.status(503).json({
+      ok: false,
+      error: 'DASHBOARD_TENANT_ID must be a valid tenant ID when tenant authentication is enabled',
+    });
+  }
+  return withTenant(tenantId, next);
+}
 
 export async function startDashboard() {
   if (server) return server;
@@ -43,6 +65,17 @@ export async function startDashboard() {
 
   // Control API: bearer CONTROL_TOKEN, deny-by-default, mounted BEFORE dashboard basic auth
   app.use('/api/control/v1', createControlRouter());
+
+  // A2A 1.0 discovery card is public; task execution remains behind Control auth.
+  app.get('/.well-known/agent-card.json', (req, res) => {
+    try {
+      const card = buildA2AAgentCard(req);
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      return res.json(card);
+    } catch {
+      return res.status(503).json({ ok: false, error: 'Set A2A_PUBLIC_URL to a valid public service origin.' });
+    }
+  });
 
   // Remote MCP gateway: its own bearer auth/host validation; health remains public.
   mountMcp(app);
@@ -56,6 +89,11 @@ export async function startDashboard() {
     }));
   }
 
+  // The dashboard is a single-tenant surface. In multi-tenant mode, bind all
+  // dashboard APIs to an operator-configured tenant after Basic Auth; never
+  // infer tenant ownership from an unsigned request header or query parameter.
+  app.use('/api', dashboardTenantMiddleware);
+  app.use('/website-samples', dashboardTenantMiddleware);
 
   app.get('/healthz', (req, res) => res.json({ ok: true, uptime: process.uptime() }));
 

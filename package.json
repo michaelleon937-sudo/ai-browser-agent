@@ -9,15 +9,10 @@
     "start": "node agent/main.js",
     "dev": "NODE_ENV=development node agent/main.js",
     "run-task": "node scripts/run-task.js",
-    "fleet": "node cli/fleet-cli.js",
-    "fleet:status": "node cli/fleet-cli.js status",
-    "fleet:dashboard": "node cli/fleet-cli.js dashboard",
-    "fleet:health": "node cli/fleet-cli.js health",
-    "readiness": "node scripts/fleet-readiness-smoke.js",
     "test": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration",
     "test:all": "vitest run",
-    "postinstall": "playwright install --with-deps chromium"
+    "postinstall": "playwright install chromium"
   },
   "dependencies": {
     "@modelcontextprotocol/express": "^2.0.0",
