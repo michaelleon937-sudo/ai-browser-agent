@@ -39,6 +39,8 @@ export const ALLOWED_TOOLS = Object.freeze([
   'safety.audit', 'sdk.create_agent', 'sdk.list_agents', 'sdk.remove_agent', 'sdk.tool_schemas', 'miracle.twin.get', 'miracle.twin.update', 'miracle.twin.nba',
   'miracle.twin.list', 'miracle.twin.search', 'miracle.radar.run', 'miracle.radar.list', 'miracle.auto_proposal', 'miracle.heal_browser', 'miracle.route_model', 'agent.update_task',
   'agent.list_tasks', 'agent.cancel_task', 'github.create_repair_branch', 'github.create_pull_request', 'supervisor.execute_objective', 'supervisor.research', 'supervisor.research.status', 'miracle.radar.ingest',
+  'miracle.proposal.get',
+  'miracle.proposal.list',
 ]);
 
 export const MUTATING_TOOLS = new Set([

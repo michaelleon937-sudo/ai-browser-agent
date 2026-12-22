@@ -108,9 +108,16 @@ export const safetyMiracleTools = {
   },
 
   async 'miracle.auto_proposal'(args = {}) {
-    if (args.id) return { ok: true, pack: getAutoProposal(args.id) };
-    if (args.list) return { ok: true, packs: listAutoProposals({ limit: args.limit }) };
     return { ok: true, pack: buildAutoProposal(args) };
+  },
+  async 'miracle.proposal.get'(args = {}) {
+    const id = String(args.id || '').trim();
+    if (!id) throw new Error('proposal id is required');
+    return { ok: true, pack: getAutoProposal(id) };
+  },
+  async 'miracle.proposal.list'(args = {}) {
+    const limit = Math.max(1, Math.min(Number(args.limit) || 20, 100));
+    return { ok: true, packs: listAutoProposals({ limit }) };
   },
 
   async 'miracle.heal_browser'(args = {}) {

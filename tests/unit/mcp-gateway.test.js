@@ -145,8 +145,8 @@ describe('Remote MCP Gateway', () => {
     ({ MCP_TOOL_DEFINITIONS, createMcpServerInstance, mountMcp } = await import('../../mcp/server.js'));
   });
 
-  it('exposes exactly 155 MCP definitions', () => {
-    expect(MCP_TOOL_DEFINITIONS).toHaveLength(155);
+  it('exposes exactly 158 MCP definitions', () => {
+    expect(MCP_TOOL_DEFINITIONS).toHaveLength(158);
   });
 
   it('uses the exact MCP to Control mapping', () => {
@@ -170,6 +170,9 @@ describe('Remote MCP Gateway', () => {
     expect(controls.has('supervisor.research')).toBe(true);
     expect(controls.has('supervisor.research.status')).toBe(true);
     expect(controls.has('miracle.radar.ingest')).toBe(true);
+    expect(controls.has('miracle.auto_proposal')).toBe(true);
+    expect(controls.has('miracle.proposal.get')).toBe(true);
+    expect(controls.has('miracle.proposal.list')).toBe(true);
     expect(controls.has('supervisor.capabilities')).toBe(true);
     expect(controls.has('supervisor.plan')).toBe(true);
     expect(controls.has('supervisor.execute_objective')).toBe(true);
@@ -206,7 +209,7 @@ describe('Remote MCP Gateway', () => {
   it('registers all MCP definitions with the MCP server', () => {
     createMcpServerInstance();
 
-    expect(registeredTools).toHaveLength(155);
+    expect(registeredTools).toHaveLength(158);
     expect(registeredTools.map((tool) => tool.name))
       .toEqual(MCP_TOOL_DEFINITIONS.map((definition) => definition.mcpName));
   });

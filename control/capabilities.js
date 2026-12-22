@@ -12,6 +12,7 @@ export function requiredCapability(toolName) {
   if (name.startsWith('miracle.twin.')) return name === 'miracle.twin.update' ? 'client_twin:write' : 'client_twin:read';
   if (name.startsWith('miracle.radar.')) return ['miracle.radar.run', 'miracle.radar.ingest'].includes(name) ? 'opportunity:write' : 'opportunity:read';
   if (name === 'miracle.auto_proposal') return 'proposals:create';
+  if (name === 'miracle.proposal.get' || name === 'miracle.proposal.list') return 'proposals:read';
   if (name === 'miracle.heal_browser') return 'browser:repair';
   if (name === 'miracle.route_model') return 'model:route';
   if (name.startsWith('domain.')) return /\.(save|upsert|link)$/.test(name) ? 'domain:write' : 'domain:read';
