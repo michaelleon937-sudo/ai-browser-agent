@@ -135,11 +135,11 @@ describe('Cloudflare browser execution Worker', () => {
 
   it('rejects AI tool/function calling and unsupported message roles', async () => {
     const aiEnv = { ...env, AI: { run: async () => { throw new Error('must not run'); } } };
-    const base = { method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', 'x-nexora-tenant-token': tenantToken() } };
-    const toolResponse = await worker.fetch(new Request('https://agent.test/api/ai/v1/chat/completions', { ...base, body: JSON.stringify({ messages: [{ role: 'user', content: 'Hi' }], tools: [] }) }), aiEnv);
+    const base = { method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' } };
+    const toolResponse = await worker.fetch(new Request('https://agent.test/api/ai/v1/chat/completions', { ...base, headers: { ...base.headers, 'x-nexora-tenant-token': tenantToken() }, body: JSON.stringify({ messages: [{ role: 'user', content: 'Hi' }], tools: [] }) }), aiEnv);
     expect(toolResponse.status).toBe(400);
     expect((await toolResponse.json()).code).toBe('tool_calls_not_supported');
-    const roleResponse = await worker.fetch(new Request('https://agent.test/api/ai/v1/chat/completions', { ...base, body: JSON.stringify({ messages: [{ role: 'tool', content: 'run something' }] }) }), aiEnv);
+    const roleResponse = await worker.fetch(new Request('https://agent.test/api/ai/v1/chat/completions', { ...base, headers: { ...base.headers, 'x-nexora-tenant-token': tenantToken() }, body: JSON.stringify({ messages: [{ role: 'tool', content: 'run something' }] }) }), aiEnv);
     expect(roleResponse.status).toBe(400);
     expect((await roleResponse.json()).code).toBe('invalid_message');
   });
@@ -147,10 +147,10 @@ describe('Cloudflare browser execution Worker', () => {
   it('caps AI output tokens and rejects oversized prompts before inference', async () => {
     let calls = 0;
     const aiEnv = { ...env, AI: { run: async () => { calls += 1; return { choices: [{ message: { content: 'ok' } }] }; } } };
-    const headers = { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', 'x-nexora-tenant-token': tenantToken() };
-    const tokenResponse = await worker.fetch(new Request('https://agent.test/api/ai/v1/chat/completions', { method: 'POST', headers, body: JSON.stringify({ messages: [{ role: 'user', content: 'Hi' }], max_tokens: 4096 }) }), aiEnv);
+    const headers = { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' };
+    const tokenResponse = await worker.fetch(new Request('https://agent.test/api/ai/v1/chat/completions', { method: 'POST', headers: { ...headers, 'x-nexora-tenant-token': tenantToken() }, body: JSON.stringify({ messages: [{ role: 'user', content: 'Hi' }], max_tokens: 4096 }) }), aiEnv);
     expect(tokenResponse.status).toBe(400);
-    const promptResponse = await worker.fetch(new Request('https://agent.test/api/ai/v1/chat/completions', { method: 'POST', headers, body: JSON.stringify({ messages: [{ role: 'user', content: 'x'.repeat(12_001) }] }) }), aiEnv);
+    const promptResponse = await worker.fetch(new Request('https://agent.test/api/ai/v1/chat/completions', { method: 'POST', headers: { ...headers, 'x-nexora-tenant-token': tenantToken() }, body: JSON.stringify({ messages: [{ role: 'user', content: 'x'.repeat(12_001) }] }) }), aiEnv);
     expect(promptResponse.status).toBe(413);
     expect(calls).toBe(0);
   });
@@ -170,7 +170,7 @@ describe('Cloudflare browser execution Worker', () => {
 
   it('enforces the signed token capability list before invoking a Control tool', async () => {
     const token = tenantToken({ capabilities: [] });
-    const response = await worker.fetch(toolRequest('agent.health_check', {}, { token }), { ...env, BROWSER: {} });
+    const response = await worker.fetch(toolRequest('browser.extract', { url: 'https://example.com' }, { token }), { ...env, BROWSER: {} });
     expect(response.status).toBe(403);
   });
 
