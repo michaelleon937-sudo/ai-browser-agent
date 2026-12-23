@@ -1,3 +1,4 @@
+import { installTelegramComms } from "./telegram-comms.js";
 import { installEmailRuntime } from "./email-runtime.js";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
@@ -20767,6 +20768,7 @@ var worker_default = {
   }
 };
 installEmailRuntime(ReplayGuard, worker_default);
+installTelegramComms(worker_default);
 
 export { ReplayGuard, worker_default as default };
 /*! Bundled license information:
