@@ -3,6 +3,7 @@ var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
 // cloudflare/worker.js
+import { authorizeCapability } from "../control/capabilities.js";
 import { Buffer as Buffer2 } from "node:buffer";
 import { Buffer as Buffer3 } from "node:buffer";
 var __create = Object.create;
@@ -20547,11 +20548,13 @@ __name(requestIdFor, "requestIdFor");
 __name2(requestIdFor, "requestIdFor");
 async function handleControlRequest(request, env, ctx) {
   const requestId = requestIdFor(request);
-  await authenticateControlRequest(request, env, ctx);
+  const tenantClaims = await authenticateControlRequest(request, env, ctx);
   const pathname = new URL(request.url).pathname;
   if (!pathname.startsWith(TOOL_PREFIX)) throw new ControlError(404, "tool_not_found", "The requested control tool was not found");
   const toolName = decodeURIComponent(pathname.slice(TOOL_PREFIX.length));
   if (!ALLOWED_TOOLS.has(toolName)) throw new ControlError(403, "tool_not_enabled", "This tool is not enabled in the Cloudflare browser execution runtime");
+  const authorization = authorizeCapability(toolName, tenantClaims.capabilities);
+  if (!authorization.allow) throw new ControlError(403, "missing_capability", authorization.reason);
   const rawBody = await request.text();
   if (rawBody.length > MAX_BODY_BYTES) throw new ControlError(413, "request_too_large", "The browser task request is too large");
   let args = {};

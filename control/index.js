@@ -24,6 +24,7 @@ import { swarmTools } from './tools/swarm.js';
 import { observabilityTools } from './tools/observability.js';
 import { domainTools } from './tools/domain.js';
 import { safetyMiracleTools } from './tools/safety-miracle.js';
+import { outreachTools } from './tools/outreach.js';
 import { registerA2ARoutes } from './a2a.js';
 
 const TOOLS = {
@@ -43,6 +44,7 @@ const TOOLS = {
   ...observabilityTools,
   ...domainTools,
   ...safetyMiracleTools,
+  ...outreachTools,
 };
 
 export function listRegisteredTools() { return Object.keys(TOOLS); }
