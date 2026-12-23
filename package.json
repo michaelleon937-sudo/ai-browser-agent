@@ -13,7 +13,12 @@
     "test:integration": "vitest run tests/integration",
     "test:all": "vitest run",
     "postinstall": "playwright install chromium",
-    "test:cloudflare-preview": "vitest run --reporter=verbose --maxWorkers=1 --minWorkers=1 tests/unit/cloudflare-worker.test.js"
+    "test:cloudflare-preview": "vitest run --reporter=verbose --maxWorkers=1 --minWorkers=1 tests/unit/cloudflare-worker.test.js",
+    "fleet": "node cli/fleet-cli.js",
+    "fleet:status": "node cli/fleet-cli.js status",
+    "fleet:dashboard": "node cli/fleet-cli.js dashboard",
+    "fleet:health": "node cli/fleet-cli.js health",
+    "readiness": "node scripts/fleet-readiness-smoke.js"
   },
   "dependencies": {
     "@modelcontextprotocol/express": "^2.0.0",
