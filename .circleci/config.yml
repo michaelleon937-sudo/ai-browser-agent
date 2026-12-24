@@ -1,0 +1,20 @@
+version: 2.1
+jobs:
+  telegram-agent-validation:
+    docker:
+      - image: cimg/node:20.19
+    resource_class: small
+    steps:
+      - checkout
+      - run:
+          name: Check Worker module syntax
+          command: |
+            node --check cloudflare/telegram-agent/worker.js
+            node --check cloudflare/telegram-agent/site.js
+      - run:
+          name: Run Telegram safety regression tests
+          command: node --test cloudflare/tests/telegram-agent-safety.test.mjs
+workflows:
+  validate-telegram-agent:
+    jobs:
+      - telegram-agent-validation
