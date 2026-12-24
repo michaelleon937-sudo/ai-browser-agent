@@ -42,10 +42,13 @@ Set "lead" (not null) whenever the customer says they want or need one of the se
 Business facts: ${clip(JSON.stringify(b.knowledge ?? {}), 5000)}
 Customer profile: ${clip(JSON.stringify(b.profile ?? {}), 800)}`;
   let out;
-  try {
-    const r = await env.AI.run(MODEL, { messages: [{ role: "system", content: system }, ...history, { role: "user", content: text }], max_tokens: 1500, temperature: 0.2, stream: false });
-    out = parse(r?.choices?.[0]?.message?.content ?? r?.response);
-  } catch { return json({ ok: false, code: "ai_inference_failed" }, 502); }
+  // The model sometimes returns nothing usable; try twice before giving up.
+  for (let attempt = 0; attempt < 2 && !out?.reply; attempt++) {
+    try {
+      const r = await env.AI.run(MODEL, { messages: [{ role: "system", content: system }, ...history, { role: "user", content: text }], max_tokens: 2500, temperature: 0.2, stream: false });
+      out = parse(r?.choices?.[0]?.message?.content ?? r?.response);
+    } catch (error) { console.error(JSON.stringify({ event: "telegram_manager_ai_error", errorName: error?.name || "Error" })); }
+  }
   const reply = clip(out?.reply, 1500).trim();
   if (!reply) return json({ ok: false, code: "ai_unusable_response" }, 502);
   const guard = SENSITIVE.test(text) || SENSITIVE.test(reply);
