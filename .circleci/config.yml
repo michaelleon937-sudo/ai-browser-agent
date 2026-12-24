@@ -1,20 +1,27 @@
 version: 2.1
+
 jobs:
-  telegram-agent-validation:
+  telegram-preview-validate:
     docker:
       - image: cimg/node:20.19
     resource_class: small
+    working_directory: ~/project
     steps:
       - checkout
       - run:
-          name: Check Worker module syntax
+          name: Syntax-check Telegram Preview modules
           command: |
+            node --check cloudflare/telegram-comms.js
             node --check cloudflare/telegram-agent/worker.js
             node --check cloudflare/telegram-agent/site.js
       - run:
-          name: Run Telegram safety regression tests
-          command: node --test cloudflare/tests/telegram-agent-safety.test.mjs
+          name: Test Chief Communications Manager and 34-service catalogue
+          command: node --test cloudflare/tests/telegram-comms-manager.test.mjs cloudflare/tests/telegram-agent-catalogue.test.mjs
+
 workflows:
-  validate-telegram-agent:
+  telegram-preview-validation:
     jobs:
-      - telegram-agent-validation
+      - telegram-preview-validate:
+          filters:
+            branches:
+              only: /^telegram-comms-manager$/
