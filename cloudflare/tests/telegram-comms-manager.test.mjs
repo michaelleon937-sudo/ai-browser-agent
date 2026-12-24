@@ -25,6 +25,7 @@ test("fixed owner-approved price is deterministic and can be sent without owner 
   assert.equal(result.data.sensitive, false);
   assert.match(result.data.reply, /TZS 3,000,000/);
   assert.doesNotMatch(result.data.reply, /9,999,999/);
+  assert.match(result.systemPrompt, /Only sensitive replies are drafts for owner approval/);
 });
 
 test("quote-only service price is held for owner-approved quotation", async () => {
