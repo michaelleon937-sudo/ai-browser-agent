@@ -37,7 +37,10 @@ test("website success is labelled as a preview, not final delivery", () => {
   assert.doesNotMatch(site, /Tayari bro 🎉 Website yako hii hapa/);
 });
 
-test("website styling includes CSS depth, motion and reduced-motion support", () => {
+test("website styling includes CSS depth, motion, allow-listed layouts and reduced-motion support", () => {
+  assert.match(site, /Choose a layout and visual style/);
+  assert.match(site, /layouts.includes\(x\?\.design\?\.layout\)/);
+  assert.match(site, /<body class=\"\$\{layout\} \$\{style\}\"/);
   assert.match(site, /perspective\(1000px\)/);
   assert.match(site, /@keyframes orbit/);
   assert.match(site, /prefers-reduced-motion:reduce/);
