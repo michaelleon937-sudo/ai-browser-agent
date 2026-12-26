@@ -17,6 +17,9 @@ jobs:
       - run:
           name: Test Chief Communications Manager and 34-service catalogue
           command: node --test cloudflare/tests/telegram-comms-manager.test.mjs cloudflare/tests/telegram-agent-catalogue.test.mjs
+      - run:
+          name: Guard Preview Durable Object storage and outbound email policy
+          command: node --test tests/unit/preview-durable-object-config.test.mjs
       - restore_cache:
           keys:
             - aba-npm-v1-{{ checksum "package-lock.json" }}
