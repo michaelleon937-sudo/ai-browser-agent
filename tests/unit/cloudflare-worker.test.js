@@ -248,4 +248,52 @@ describe('Cloudflare browser execution Worker', () => {
     expect(response.status).toBe(503);
     expect((await response.json()).code).toBe('browser_binding_missing');
   });
+
+  it('rejects a tenant id that could escape a path', async () => {
+    const token = tenantToken({ tenantId: '../etc' });
+    const response = await worker.fetch(toolRequest('agent.health_check', {}, { token }), env);
+    expect(response.status).toBe(401);
+    expect((await response.json()).code).toBe('tenant_token_expired_or_invalid');
+  });
+
+  it('returns a bounded supervisor plan and isolates preview tenant state', async () => {
+    const planResponse = await worker.fetch(toolRequest('supervisor.plan', {
+      objective: 'Plan a sandbox SEO review for a cafe',
+      businessName: 'Demo Cafe',
+      maxSteps: 4,
+    }), env);
+    expect(planResponse.status).toBe(200);
+    const plan = await planResponse.json();
+    expect(plan.tenantId).toBe('test-tenant');
+    expect(plan.result.plan.executionPolicy.externalSendForbidden).toBe(true);
+    expect(plan.result.plan.executionPolicy.paymentForbidden).toBe(true);
+    expect(plan.result.executed).toBe(false);
+    expect(plan.result.plan.steps.length).toBeGreaterThan(0);
+
+    const statusResponse = await worker.fetch(toolRequest('fleet.status'), env);
+    expect(statusResponse.status).toBe(200);
+    expect((await statusResponse.json()).result.totalAgents).toBeGreaterThanOrEqual(90);
+
+    const caps = ['agent:manage', 'client_twin:read', 'client_twin:write', 'opportunity:write', 'opportunity:read', 'proposals:create', 'proposals:read', 'browser:repair', 'model:route', 'fleet:read', 'fleet:orchestrate'];
+    const tokenA = tenantToken({ tenantId: 'tenant-a', sub: 'profile-a', capabilities: caps });
+    const tokenARead = tenantToken({ tenantId: 'tenant-a', sub: 'profile-a', capabilities: caps });
+    const tokenB = tenantToken({ tenantId: 'tenant-b', sub: 'profile-b', capabilities: caps });
+    const created = await worker.fetch(new Request('https://agent.test/api/control/v1/tools/miracle.twin.update', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${bearer}`,
+        'content-type': 'application/json',
+        'x-nexora-tenant-token': tokenA,
+        'x-operator-id': 'profile-a',
+        'idempotency-key': 'preview-twin-tenant-a',
+      },
+      body: JSON.stringify({ clientId: 'client-a', name: 'Tenant A Only' }),
+    }), env);
+    expect(created.status).toBe(200);
+    const otherTenant = await worker.fetch(toolRequest('miracle.twin.get', { clientId: 'client-a' }, { token: tokenB, operator: 'profile-b' }), env);
+    expect(otherTenant.status).toBe(404);
+    const sameTenant = await worker.fetch(toolRequest('miracle.twin.get', { clientId: 'client-a' }, { token: tokenARead, operator: 'profile-a' }), env);
+    expect(sameTenant.status).toBe(200);
+    expect((await sameTenant.json()).result.twin.name).toBe('Tenant A Only');
+  });
 });
