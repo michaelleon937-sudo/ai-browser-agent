@@ -32,8 +32,8 @@ jobs:
           paths:
             - ~/.npm
       - run:
-          name: Fleet contract and miracle unit tests
-          command: npx vitest run tests/unit/miracle-runtime.test.js tests/unit/fleet-runtime.test.js
+          name: Fleet contract, miracle and signed tenant-auth unit tests
+          command: npx vitest run tests/unit/miracle-runtime.test.js tests/unit/fleet-runtime.test.js tests/unit/tenant-auth.test.js
 
 workflows:
   telegram-preview-validation:
