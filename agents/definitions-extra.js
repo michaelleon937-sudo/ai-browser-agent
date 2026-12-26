@@ -80,8 +80,8 @@ export const EXTRA_AGENTS = [
 
   // System
   { id: 'sys-memory', name: 'Memory & Context Agent', type: AGENT_TYPES.CONTINUOUS, description: 'Maintains long-term memory, client history, preferences', capabilities: ['crm'], schedule: '0 */1 * * *', continuous: true, priority: 8 },
-  { id: 'sys-cost', name: 'Cost & Usage Tracker Agent', type: AGENT_TYPES.CONTINUOUS, description: 'Tracks token/API costs across the fleet', capabilities: [], schedule: '0 * * * *', continuous: true, priority: 3 },
-  { id: 'sys-health', name: 'Fleet Health Agent', type: AGENT_TYPES.CONTINUOUS, description: 'Monitors agent health, error rates, stuck runs', capabilities: [], schedule: '*/15 * * * *', continuous: true, priority: 9 },
+  { id: 'sys-cost', name: 'Cost & Usage Tracker Agent', type: AGENT_TYPES.CONTINUOUS, description: 'Tracks token/API costs across the fleet', capabilities: ['observability'], schedule: '0 * * * *', continuous: true, priority: 3 },
+  { id: 'sys-health', name: 'Fleet Health Agent', type: AGENT_TYPES.CONTINUOUS, description: 'Monitors agent health, error rates, stuck runs', capabilities: ['observability'], schedule: '*/15 * * * *', continuous: true, priority: 9 },
   { id: 'sys-eval', name: 'Evaluation & Quality Agent', type: AGENT_TYPES.PASSIVE, description: 'Runs evaluation suites and quality scores on agent outputs', capabilities: ['qa'], schedule: '0 2 * * *', continuous: true, priority: 5 },
-  { id: 'sys-security', name: 'Security Posture Agent', type: AGENT_TYPES.PASSIVE, description: 'Reviews allowlists, approval gates, and high-risk tool usage', capabilities: [], schedule: '0 3 * * *', continuous: true, priority: 6 },
+  { id: 'sys-security', name: 'Security Posture Agent', type: AGENT_TYPES.PASSIVE, description: 'Reviews allowlists, approval gates, and high-risk tool usage', capabilities: ['security'], schedule: '0 3 * * *', continuous: true, priority: 6 },
 ];

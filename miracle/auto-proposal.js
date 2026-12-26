@@ -23,15 +23,18 @@ export function buildAutoProposal({
 
   const id = nanoid(12);
   const name = businessName || extracted.businessName || new URL(url).hostname.replace(/^www\./, '');
+  const observedProblems = Array.isArray(extracted.observedProblems)
+    ? extracted.observedProblems.map((item) => String(item).trim()).filter(Boolean).slice(0, 8)
+    : [];
+  const hypothesisProblems = (gaps.length ? gaps : [
+    'Unclear primary call-to-action',
+    'Mobile experience may need improvement',
+    'Limited trust signals (testimonials, certifications)',
+    'Contact / WhatsApp path not prominent',
+  ]).map((item) => String(item).trim()).filter(Boolean);
 
-  const identifiedProblems = gaps.length
-    ? gaps
-    : [
-        'Unclear primary call-to-action',
-        'Mobile experience may need improvement',
-        'Limited trust signals (testimonials, certifications)',
-        'Contact / WhatsApp path not prominent',
-      ];
+  const evidenceClass = observedProblems.length ? 'observed' : 'hypothesis';
+  const identifiedProblems = observedProblems.length ? observedProblems : hypothesisProblems;
 
   const recommendedServices = [
     'Landing page / homepage redesign',
@@ -59,6 +62,8 @@ export function buildAutoProposal({
     estimatedTimeline: '2–4 weeks',
     nextStep: 'Approve sample direction → produce full mockups → human review before client send',
     requiresHumanApproval: true,
+    externalDelivery: 'blocked_pending_approval',
+    evidenceClass,
   };
 
   const pack = {
@@ -68,6 +73,8 @@ export function buildAutoProposal({
     sampleBrief,
     proposalDraft,
     identifiedProblems,
+    evidenceClass,
+    observed: evidenceClass === 'observed',
     recommendedServices,
     status: 'DRAFT',
     externalSend: false,

@@ -15,8 +15,8 @@ import {
 } from '../../miracle/client-twin.js';
 import { runOpportunityRadar, listRadarOpportunities, ingestNexoraOpportunity } from '../../miracle/opportunity-radar.js';
 import { buildAutoProposal, getAutoProposal, listAutoProposals } from '../../miracle/auto-proposal.js';
-import { healBrowserFailure } from '../../miracle/self-healing-browser.js';
-import { routeModel, routeAndEstimateCost, logModelUsage } from '../../miracle/model-router.js';
+import { healBrowserFailure, executeBrowserHeal } from '../../miracle/self-healing-browser.js';
+import { routeAndEstimateCost, logModelUsage, invokeRoutedModel } from '../../miracle/model-router.js';
 
 export const safetyMiracleTools = {
   async 'safety.permissions'(args = {}) {
@@ -121,10 +121,41 @@ export const safetyMiracleTools = {
   },
 
   async 'miracle.heal_browser'(args = {}) {
-    return { ok: true, plan: healBrowserFailure(args) };
+    if (args.execute === true) {
+      const hits = new Set(Array.isArray(args.scriptedHits) ? args.scriptedHits : []);
+      return {
+        ok: true,
+        execution: await executeBrowserHeal({
+          ...args,
+          page: {
+            tryLocator: async (locator) => ({ ok: hits.has(locator?.value) || hits.has(locator?.type), state: { url: args.expectedUrl || null, locator } }),
+          },
+          validate: async (state) => {
+            if (args.uncertain) return { ok: false, uncertain: true, reason: 'caller marked validation uncertain' };
+            return { ok: Boolean(state?.locator), reason: state?.locator ? 'scripted hit' : 'miss' };
+          },
+        }),
+      };
+    }
+    return { ok: true, plan: healBrowserFailure(args), executed: false };
   },
 
   async 'miracle.route_model'(args = {}) {
+    if (args.invoke === true) {
+      return {
+        ok: true,
+        invocation: await invokeRoutedModel({
+          taskType: args.taskType || 'default',
+          prompt: args.prompt,
+          availability: args.availability,
+          timeoutMs: args.timeoutMs,
+          maxCostUsd: args.maxCostUsd,
+          invoke: args.simulatedText
+            ? async ({ provider }) => ({ ok: true, text: String(args.simulatedText), model: provider })
+            : null,
+        }),
+      };
+    }
     if (args.log) return { ok: true, ...logModelUsage(args) };
     return { ok: true, route: routeAndEstimateCost(args.taskType || 'default', args) };
   },

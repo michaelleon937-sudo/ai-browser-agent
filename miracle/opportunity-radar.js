@@ -10,6 +10,13 @@ import { getRecentSignals } from '../agents/memory.js';
 
 const RADAR_PREFIX = 'miracle:radar:';
 
+export function validateOpportunityDeadline(value) {
+  if (value == null || value === '') return { valid: true, deadline: null, expired: false };
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return { valid: false, deadline: null, expired: false };
+  return { valid: true, deadline: parsed.toISOString(), expired: parsed.getTime() < Date.now() };
+}
+
 /**
  * Scan tenders + twins and produce proactive opportunities.
  */
@@ -17,6 +24,7 @@ export function runOpportunityRadar({ country = null, limit = 10 } = {}) {
   const opportunities = [];
   const tenders = listTenders({ country, limit: 30 });
   const twins = listTwins({ limit: 50 });
+  const seen = new Set();
 
   for (const tender of tenders) {
     // Match tender to twins by country/sector keywords
@@ -29,6 +37,9 @@ export function runOpportunityRadar({ country = null, limit = 10 } = {}) {
         String(tender.title).toLowerCase().includes(String(twin.sector).toLowerCase());
 
       if (countryMatch && sectorMatch) {
+        const dedupeKey = `${tender.id}:${twin.id}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
         const id = nanoid(10);
         const outline = buildProposalOutline(tender, {
           country: twin.country,
@@ -124,6 +135,10 @@ export function ingestNexoraOpportunity(input = {}) {
   const evidenceUrls = Array.isArray(input.evidenceUrls)
     ? input.evidenceUrls.map((value) => String(value).trim()).filter((value) => /^https?:\/\//i.test(value)).slice(0, 20)
     : [];
+  const deadlineCheck = validateOpportunityDeadline(input.deadline);
+  if (input.deadline && !deadlineCheck.valid) {
+    throw new Error('deadline must be a valid ISO date');
+  }
   const opp = {
     ...(existing || {}),
     id,
@@ -139,9 +154,12 @@ export function ingestNexoraOpportunity(input = {}) {
     stage: String(input.stage || 'discovered').slice(0, 80),
     estimatedValue: Number.isFinite(Number(input.estimatedValue)) ? Number(input.estimatedValue) : null,
     currency: String(input.currency || 'TZS').slice(0, 8),
-    priority: Math.min(10, Math.max(1, Number(input.priority) || 5)),
+    priority: deadlineCheck.expired ? 2 : Math.min(10, Math.max(1, Number(input.priority) || 5)),
     sourceUrl: evidenceUrls[0] || null,
     evidenceUrls,
+    deadline: deadlineCheck.deadline,
+    deadlineExpired: deadlineCheck.expired,
+    eligibility: deadlineCheck.expired ? 'expired' : 'unverified',
     status: 'open',
     importedAt: existing?.importedAt || new Date().toISOString(),
     updatedAt: new Date().toISOString(),
