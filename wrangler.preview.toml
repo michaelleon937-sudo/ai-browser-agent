@@ -32,7 +32,7 @@ binding = "BROWSER"
 [[durable_objects.bindings]]
 name = "REPLAY_GUARD"
 class_name = "ReplayGuard"
-
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["ReplayGuard"]
+# Existing ReplayGuard namespace is already SQLite-backed; no new class migration is required.
+[exports.ReplayGuard]
+type = "durable-object"
+storage = "sqlite"

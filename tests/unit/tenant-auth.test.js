@@ -1,4 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHmac } from 'node:crypto';
+
+vi.mock('../../database/index.js', () => ({ LEGACY_TENANT: 'legacy' }));
+
 import { resolveTenantIdentity, signTenantToken, verifyTenantToken } from '../../control/tenant-auth.js';
 
 const SECRET = 'test-secret-for-tenant-token-signing-32-bytes-minimum';
@@ -22,6 +26,24 @@ describe('signed tenant authentication', () => {
     const token = signTenantToken({ tenantId: 'tenant-a' });
     const tampered = token.slice(0, -1) + (token.endsWith('a') ? 'b' : 'a');
     expect(() => verifyTenantToken(tampered)).toThrow(/signature/i);
+
+    const now = Math.floor(Date.now() / 1000);
+    const expiredClaims = {
+      iss: 'nexora-intelligence',
+      aud: 'ai-browser-agent-control',
+      typ: 'tenant',
+      tenantId: 'tenant-a',
+      sub: 'operator-a',
+      capabilities: ['fleet:read'],
+      iat: now - 120,
+      exp: now - 60,
+      jti: 'expired-tenant-token-test',
+    };
+    const payload = Buffer.from(JSON.stringify(expiredClaims)).toString('base64url');
+    const signature = createHmac('sha256', SECRET).update(payload).digest('base64url');
+    const expired = 'v1.' + payload + '.' + signature;
+    expect(() => verifyTenantToken(expired)).toThrow(/expired or invalid token claims/i);
+    expect(() => resolveTenantIdentity({ 'x-nexora-tenant-token': expired })).toThrow(/expired or invalid token claims/i);
   });
 
   it('rejects invalid capability claims before token creation', () => {

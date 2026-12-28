@@ -1,5 +1,6 @@
 import { installTelegramComms } from "./telegram-comms.js";
 import { installEmailRuntime } from "./email-runtime.js";
+import { executePreviewControlTool, PREVIEW_CONTROL_TOOLS } from "./preview-control.js";
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
@@ -20268,7 +20269,8 @@ var ALLOWED_TOOLS = /* @__PURE__ */ new Set([
   "agent.health_check",
   "browser.navigate",
   "browser.extract",
-  "browser.screenshot"
+  "browser.screenshot",
+  ...PREVIEW_CONTROL_TOOLS,
 ]);
 var ControlError = class extends Error {
   static {
@@ -20351,7 +20353,7 @@ async function verifyTenantToken(token, secret) {
   }
   if (!signatureValid) throw new ControlError(401, "tenant_token_invalid", "The tenant token signature is invalid");
   const now = Math.floor(Date.now() / 1e3);
-  if (claims?.iss !== "nexora-intelligence" || claims?.aud !== "ai-browser-agent-control" || claims?.typ !== "tenant" || typeof claims?.tenantId !== "string" || !claims.tenantId || typeof claims?.sub !== "string" || !claims.sub || typeof claims?.jti !== "string" || !claims.jti || !Number.isInteger(claims?.iat) || !Number.isInteger(claims?.exp) || claims.iat > now + 30 || claims.exp <= now || claims.exp - claims.iat > 600) {
+  if (claims?.iss !== "nexora-intelligence" || claims?.aud !== "ai-browser-agent-control" || claims?.typ !== "tenant" || typeof claims?.tenantId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(claims.tenantId) || typeof claims?.sub !== "string" || !claims.sub || typeof claims?.jti !== "string" || !claims.jti || !Number.isInteger(claims?.iat) || !Number.isInteger(claims?.exp) || claims.iat > now + 30 || claims.exp <= now || claims.exp - claims.iat > 600) {
     throw new ControlError(401, "tenant_token_expired_or_invalid", "The tenant token claims are invalid or expired");
   }
   return claims;
@@ -20581,6 +20583,10 @@ async function handleControlRequest(request, env, ctx) {
         writeActionsEnabled: false
       }
     });
+  }
+  if (PREVIEW_CONTROL_TOOLS.has(toolName)) {
+    const result = await executePreviewControlTool(toolName, args, env, tenantClaims, request);
+    return json({ ok: true, tool: toolName, requestId, tenantId: tenantClaims.tenantId, result });
   }
   const result = await executeBrowserTask(toolName, args, env, requestId);
   return json({ ok: true, tool: toolName, requestId, result });

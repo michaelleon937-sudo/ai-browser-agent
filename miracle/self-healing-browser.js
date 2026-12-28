@@ -86,3 +86,87 @@ export function shouldEscalateHealing(healPlan, attempt) {
   if (attempt >= (healPlan.recovery.attempt || 3)) return true;
   return false;
 }
+
+const UNSAFE_RECOVERY = /captcha|mfa|multi-factor|two-factor|access denied|forbidden|login wall|paywall bypass/i;
+
+/**
+ * Execute a bounded heal against a page adapter.
+ * Stops immediately on access-control failures and when validation is uncertain.
+ * Does not click, navigate, or retry unless `page.tryLocator` is supplied.
+ */
+export async function executeBrowserHeal({
+  error,
+  failedSelector = null,
+  textHint = null,
+  roleHint = null,
+  testId = null,
+  page = null,
+  validate = null,
+  maxAttempts = 3,
+  journeyId = null,
+  agentId = 'browser-core',
+} = {}) {
+  const message = String(error || '');
+  if (UNSAFE_RECOVERY.test(message)) {
+    return {
+      ok: false,
+      status: 'stopped_unsafe',
+      reason: 'Refusing to bypass CAPTCHA, MFA, or an access control.',
+      attempts: [],
+    };
+  }
+
+  const plan = healBrowserFailure({
+    error,
+    failedSelector,
+    textHint,
+    roleHint,
+    testId,
+    journeyId,
+    agentId,
+    attempt: 0,
+  });
+
+  if (typeof page?.tryLocator !== 'function') {
+    return {
+      ok: false,
+      status: 'plan_only',
+      reason: 'Recovery was planned but not executed because no page adapter was supplied.',
+      plan,
+      attempts: [],
+    };
+  }
+
+  const limit = Math.max(1, Math.min(Number(maxAttempts) || 3, 3));
+  const locators = (plan.locators || []).filter((locator) => locator && locator.type !== 'vision').slice(0, limit);
+  const attempts = [];
+
+  for (const locator of locators) {
+    let result;
+    try {
+      result = await page.tryLocator(locator);
+    } catch (err) {
+      attempts.push({ locator, ok: false, error: err?.message || 'locator_threw' });
+      continue;
+    }
+    if (!result?.ok) {
+      attempts.push({ locator, ok: false, error: result?.error || 'locator_miss' });
+      continue;
+    }
+    const verdict = typeof validate === 'function'
+      ? await validate(result.state)
+      : { ok: false, uncertain: true, reason: 'no_validator' };
+    if (verdict?.uncertain) {
+      attempts.push({ locator, ok: false, uncertain: true, error: verdict.reason || 'uncertain' });
+      return { ok: false, status: 'stopped_uncertain', attempts, plan };
+    }
+    if (verdict?.ok) {
+      attempts.push({ locator, ok: true });
+      return { ok: true, status: 'recovered', attempts, state: result.state, plan };
+    }
+    attempts.push({ locator, ok: false, error: verdict?.reason || 'validation_failed' });
+  }
+
+  return { ok: false, status: 'exhausted', attempts, plan };
+}
+
