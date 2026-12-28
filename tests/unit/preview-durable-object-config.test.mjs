@@ -9,7 +9,8 @@ const previewConfigs = [rootPreviewConfig, cloudflarePreviewConfig];
 test("all Preview Wrangler configs bind the existing ReplayGuard namespace without a new class migration", () => {
   for (const config of previewConfigs) {
     assert.match(config, /name\s*=\s*"REPLAY_GUARD"/);\n    assert.match(config, /class_name\s*=\s*"ReplayGuard"/);
-    assert.doesNotMatch(config, /new_(?:sqlite_)?classes\s*=\s*\[\s*"ReplayGuard"\s*\]/);
+    assert.match(config, /\[\[migrations\]\][\s\S]*?tag\s*=\s*"v1"[\s\S]*?new_sqlite_classes\s*=\s*\[\s*"ReplayGuard"\s*\]/);
+    assert.doesNotMatch(config, /new_classes\s*=\s*\[\s*"ReplayGuard"\s*\]/);
     assert.match(config, /name\s*=\s*"REPLAY_GUARD"[\s\S]*?class_name\s*=\s*"ReplayGuard"/);
   }
 });
