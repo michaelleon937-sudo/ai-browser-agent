@@ -10,6 +10,7 @@ test("all Preview Wrangler configs bind the existing ReplayGuard namespace witho
   for (const config of previewConfigs) {
     assert.match(config, /name\s*=\s*"REPLAY_GUARD"/);
     assert.match(config, /class_name\s*=\s*"ReplayGuard"/);
+    assert.match(config, /\[exports\.ReplayGuard\]\s*type\s*=\s*"durable-object"\s*storage\s*=\s*"sqlite"/);
     assert.doesNotMatch(config, /new_(?:sqlite_)?classes\s*=\s*\[\s*"ReplayGuard"\s*\]/);
   }
 });
