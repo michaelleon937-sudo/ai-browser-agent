@@ -20744,30 +20744,37 @@ async function handlePreviewWebsite(request, env) {
   const brief = String(body.brief || "").trim().slice(0, 1200);
   const industry = String(body.industry || "hospitality").trim().slice(0, 80);
   if (!clientName || brief.length < 12) return json({ ok: false, code: "invalid_arguments" }, 400);
-  const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: "Return one HTML document only. No markdown. No prices. No invented reviews." }] },
-      contents: [{ role: "user", parts: [{ text: `Client: ${clientName}\nIndustry: ${industry}\nBrief: ${brief}\nPalette ink, bone, copper. Include a contact form posting to /api/enquiry.` }] }],
-      generationConfig: { maxOutputTokens: 4096, temperature: 0.6 }
-    }),
-    signal: AbortSignal.timeout(20000)
-  });
-  if (!response.ok) return json({ ok: false, code: "gemini_failed", status: response.status, geminiUsed: false }, 502);
-  const payload = await response.json();
-  const text = payload?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
-  const html = text.replace(/^```html\s*/i, "").replace(/```$/, "").trim();
-  return json({
-    ok: html.includes("<"),
-    provider: "gemini",
-    model: "gemini-2.5-flash",
-    geminiUsed: true,
-    clientName,
-    html,
-    deployed: false,
-    publicUrl: null
-  });
+  const models = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.0-flash", "gemini-2.5-flash"];
+  let lastStatus = 0;
+  for (const model of models) {
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: "Return one HTML document only. No markdown. No prices. No invented reviews." }] },
+        contents: [{ role: "user", parts: [{ text: `Client: ${clientName}\nIndustry: ${industry}\nBrief: ${brief}\nPalette ink, bone, copper. Include a contact form posting to /api/enquiry.` }] }],
+        generationConfig: { maxOutputTokens: 4096, temperature: 0.6 }
+      }),
+      signal: AbortSignal.timeout(20000)
+    });
+    lastStatus = response.status;
+    if (response.status === 404) continue;
+    if (!response.ok) return json({ ok: false, code: "gemini_failed", status: response.status, model, geminiUsed: false }, 502);
+    const payload = await response.json();
+    const text = payload?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
+    const html = text.replace(/^```html\s*/i, "").replace(/```$/, "").trim();
+    return json({
+      ok: html.includes("<"),
+      provider: "gemini",
+      model,
+      geminiUsed: true,
+      clientName,
+      html,
+      deployed: false,
+      publicUrl: null
+    });
+  }
+  return json({ ok: false, code: "gemini_model_not_found", status: lastStatus, geminiUsed: false }, 502);
 }
 __name(handlePreviewWebsite, "handlePreviewWebsite");
 
