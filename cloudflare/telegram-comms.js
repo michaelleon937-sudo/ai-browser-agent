@@ -78,8 +78,49 @@ Customer profile: ${clip(JSON.stringify(b.profile ?? {}), 800)}`;
   const guard = SENSITIVE.test(text) || SENSITIVE.test(reply) || priceResult.requiresOwnerApproval;
   const lead = out.lead && out.lead.interest ? { interest: clip(out.lead.interest, 200), details: clip(out.lead.details, 1000) } : null;
   const sensitive = guard || out.sensitive === true || typeof out.sensitive !== "boolean";
-  return json({ ok: true, manager: "ai-browser-agent", model: used, reply, sensitive, reason: sensitive ? (guard ? "inaomba quotation, punguzo, malipo, muda au lalamiko" : clip(out.reason || "needs owner approval", 200)) : "", lead });
+  const rich = formatRichTelegramHtml(reply, { sensitive, language: /\b(habari|asante|bei|huduma|tovuti)\b/i.test(text) ? "sw" : "en" });
+  return json({ ok: true, manager: "ai-browser-agent", model: used, reply, rich, sensitive, reason: sensitive ? (guard ? "inaomba quotation, punguzo, malipo, muda au lalamiko" : clip(out.reason || "needs owner approval", 200)) : "", lead });
 }
+function escTelegramHtml(value) {
+  return String(value || "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[ch] || ch));
+}
+
+export function isAllowlistedPreviewChat(chatId, env = {}) {
+  const normalized = String(chatId || "").trim().toLowerCase();
+  if (!normalized) return false;
+  const configured = String(env.NEXORA_PREVIEW_ALLOWED_CHATS || "")
+    .split(",")
+    .map((x) => x.trim().toLowerCase())
+    .filter(Boolean);
+  const owner = String(env.TELEGRAM_OWNER_CHAT_ID || "").trim().toLowerCase();
+  const allowed = new Set([...configured, ...(owner ? [owner] : [])]);
+  return allowed.has(normalized);
+}
+
+export function formatRichTelegramHtml(reply, { sensitive = false, language = "sw" } = {}) {
+  const isSw = language === "sw";
+  const status = sensitive ? "PENDING OWNER APPROVAL" : "IN PROGRESS";
+  const badge = sensitive ? "🟡" : "🟢";
+  const html = [
+    "<b>NEXORA INTELLIGENCE</b>",
+    "━━━━━━━━━━━━━━━━━━━━",
+    escTelegramHtml(reply),
+    "",
+    `${badge} <b>STATUS: ${status}</b>`,
+    isSw ? "<i>Karibu Nexora Intelligence.</i>" : "<i>Welcome to Nexora Intelligence.</i>",
+  ].join("\n");
+  return {
+    parseMode: "HTML",
+    html,
+    inlineButtons: [
+      [
+        { text: isSw ? "📋 Angalia Hatua" : "📋 View Progress", callback_data: "nexora:status" },
+        { text: isSw ? "💬 Wasiliana na Timu" : "💬 Contact Team", callback_data: "nexora:support" },
+      ],
+    ],
+  };
+}
+
 export function installTelegramComms(worker) {
   const next = worker.fetch.bind(worker);
   worker.fetch = async (request, env, ctx) => new URL(request.url).pathname === ROUTE && request.method === "POST" ? manage(request, env) : next(request, env, ctx);
