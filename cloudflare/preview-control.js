@@ -21,6 +21,8 @@ export const PREVIEW_CONTROL_TOOLS = new Set([
   "miracle.proposal.list",
   "miracle.heal_browser",
   "miracle.route_model",
+  "website.compose",
+  "swarm.debate",
 ]);
 
 const MUTATING = new Set(["miracle.twin.update", "miracle.radar.run", "miracle.auto_proposal"]);
@@ -54,6 +56,8 @@ function catalogue() {
     name: agent.name,
     type: agent.type,
     status: "idle",
+    registryState: "REGISTERED",
+    executionState: "IDLE",
     continuous: Boolean(agent.continuous),
     priority: agent.priority ?? null,
     capabilities: Array.isArray(agent.capabilities) ? agent.capabilities : [],
@@ -284,6 +288,128 @@ function heal(args, tenantId) {
   };
 }
 
+async function composeWebsite(args, env, tenantId) {
+  const clientName = text(args.clientName || args.businessName, 120);
+  const brief = text(args.brief, 1600);
+  const industry = text(args.industry, 80) || "professional services";
+  if (!clientName || brief.length < 12) throw fail(400, "invalid_arguments", "clientName and a brief of at least 12 characters are required");
+  const geminiConfigured = typeof env.GEMINI_API_KEY === "string" && env.GEMINI_API_KEY.length >= 20;
+  const workersAi = Boolean(env.AI && typeof env.AI.run === "function");
+  if (!geminiConfigured && args.allowWorkersAiFallback !== true) {
+    return {
+      ok: false,
+      code: "gemini_not_configured",
+      tenantId,
+      clientName,
+      geminiUsed: false,
+      workersAiConfigured: workersAi,
+      provider: null,
+      model: null,
+      html: null,
+      deployed: false,
+      publicUrl: null,
+      operational: false,
+      costTzs: 0,
+      blocker: "GEMINI_API_KEY is not set on the preview worker. Pass allowWorkersAiFallback true to use Workers AI, which will not be reported as Gemini.",
+    };
+  }
+  const system = "You write one bespoke HTML document for a premium business website. Return only HTML. No markdown. No payment form. No invented testimonials. Include a contact form that posts to /api/enquiry.";
+  let provider = "gemini";
+  let model = "gemini-2.5-flash";
+  let raw = "";
+  if (geminiConfigured) {
+    const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: `${system}\nClient: ${clientName}\nIndustry: ${industry}\nBrief: ${brief}` }] }],
+        generationConfig: { maxOutputTokens: 1800, temperature: 0.7 },
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+    if (!response.ok) throw fail(502, "gemini_failed", `Gemini returned HTTP ${response.status}`);
+    const body = await response.json();
+    raw = body?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
+  } else {
+    provider = "workers-ai";
+    model = typeof env.AI_MODEL === "string" && env.AI_MODEL ? env.AI_MODEL : "@cf/openai/gpt-oss-20b";
+    const result = await env.AI.run(model, {
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: `Client: ${clientName}\nIndustry: ${industry}\nBrief: ${brief}` },
+      ],
+      max_tokens: 1200,
+      temperature: 0.4,
+    });
+    raw = result?.choices?.[0]?.message?.content || result?.response || "";
+  }
+  const safeName = clientName.replace(/[<>&]/g, "");
+  const html = /<html[\s>]/i.test(raw)
+    ? raw
+    : `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${safeName}</title></head><body><main><h1>${safeName}</h1><p>${brief.replace(/[<>&]/g, "")}</p><form method="post" action="/api/enquiry"><label>Name<input name="name" required></label><label>Message<textarea name="message" required></textarea></label><button type="submit">Send</button></form></main></body></html>`;
+  return {
+    ok: true,
+    tenantId,
+    clientName,
+    industry,
+    provider,
+    model,
+    geminiUsed: provider === "gemini",
+    workersAiUsed: provider === "workers-ai",
+    html,
+    deployed: false,
+    publicUrl: null,
+    approvalRequired: true,
+    operational: false,
+    costTzs: 0,
+  };
+}
+
+function scriptedFinding(role, task) {
+  if (role === "research") return `Public facts still need a source URL before this task can be claimed: ${task.slice(0, 120)}`;
+  if (role === "website-architect") return "One bespoke page, contact form posting to /api/enquiry, no shared template identity.";
+  return "Do not mark the site delivered until a real browser render shows the form and no console errors.";
+}
+
+async function swarmDebate(args, env, tenantId) {
+  const task = text(args.task, 800);
+  if (task.length < 8) throw fail(400, "invalid_arguments", "task is required");
+  const roles = ["research", "website-architect", "qa"];
+  const workersAi = args.allowWorkersAiFallback === true && Boolean(env.AI && typeof env.AI.run === "function");
+  const voices = [];
+  for (const role of roles) {
+    if (!workersAi) {
+      voices.push({ role, provider: "scripted", geminiUsed: false, executed: false, finding: scriptedFinding(role, task) });
+      continue;
+    }
+    const model = typeof env.AI_MODEL === "string" && env.AI_MODEL ? env.AI_MODEL : "@cf/openai/gpt-oss-20b";
+    const result = await env.AI.run(model, {
+      messages: [{ role: "user", content: `Role: ${role}. One sentence only. Task: ${task}` }],
+      max_tokens: 80,
+    });
+    voices.push({
+      role,
+      provider: "workers-ai",
+      model,
+      geminiUsed: false,
+      executed: true,
+      finding: text(result?.choices?.[0]?.message?.content || result?.response || scriptedFinding(role, task), 400),
+    });
+  }
+  return {
+    ok: true,
+    tenantId,
+    task,
+    voices,
+    registeredAgents: catalogue().length,
+    runningAgents: voices.filter((voice) => voice.executed).length,
+    consensus: "Hold publication until Gemini or an approved Workers AI page passes browser QA.",
+    geminiUsed: false,
+    operational: false,
+    costTzs: 0,
+  };
+}
+
 function routeModel(args, env, tenantId) {
   const taskType = text(args.taskType, 40) || "default";
   const workersAi = Boolean(env.AI && typeof env.AI.run === "function");
@@ -334,6 +460,8 @@ export async function executePreviewControlTool(toolName, args, env, claims, req
   } else if (toolName === "miracle.proposal.list") result = { ok: true, tenantId, packs: [...bucket(tenantId).proposals.values()].slice(0, 20) };
   else if (toolName === "miracle.heal_browser") result = heal(args, tenantId);
   else if (toolName === "miracle.route_model") result = routeModel(args, env, tenantId);
+  else if (toolName === "website.compose") result = await composeWebsite(args, env, tenantId);
+  else if (toolName === "swarm.debate") result = await swarmDebate(args, env, tenantId);
   else throw fail(403, "tool_not_enabled", "This tool is not enabled in the Cloudflare browser execution runtime");
   if (MUTATING.has(toolName)) store.idempotency.set(`${toolName}:${idempotencyKey}`, result);
   return result;

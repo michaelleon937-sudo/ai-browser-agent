@@ -20733,6 +20733,51 @@ async function captureSentry(env, error, request, code, requestId) {
 }
 __name(captureSentry, "captureSentry");
 __name2(captureSentry, "captureSentry");
+
+async function handlePreviewWebsite(request, env) {
+  if (!env.GEMINI_API_KEY) {
+    return json({ ok: false, code: "gemini_not_configured", geminiUsed: false, provider: null }, 424);
+  }
+  let body;
+  try { body = await request.json(); } catch { return json({ ok: false, code: "invalid_json" }, 400); }
+  const clientName = String(body.clientName || "").trim().slice(0, 80);
+  const brief = String(body.brief || "").trim().slice(0, 1200);
+  const industry = String(body.industry || "hospitality").trim().slice(0, 80);
+  if (!clientName || brief.length < 12) return json({ ok: false, code: "invalid_arguments" }, 400);
+  const models = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.0-flash", "gemini-2.5-flash"];
+  let lastStatus = 0;
+  for (const model of models) {
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": env.GEMINI_API_KEY },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: "Return one HTML document only. No markdown. No prices. No invented reviews." }] },
+        contents: [{ role: "user", parts: [{ text: `Client: ${clientName}\nIndustry: ${industry}\nBrief: ${brief}\nPalette ink, bone, copper. Include a contact form posting to /api/enquiry.` }] }],
+        generationConfig: { maxOutputTokens: 4096, temperature: 0.6 }
+      }),
+      signal: AbortSignal.timeout(20000)
+    });
+    lastStatus = response.status;
+    if (response.status === 404) continue;
+    if (!response.ok) return json({ ok: false, code: "gemini_failed", status: response.status, model, geminiUsed: false }, 502);
+    const payload = await response.json();
+    const text = payload?.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "";
+    const html = text.replace(/^```html\s*/i, "").replace(/```$/, "").trim();
+    return json({
+      ok: html.includes("<"),
+      provider: "gemini",
+      model,
+      geminiUsed: true,
+      clientName,
+      html,
+      deployed: false,
+      publicUrl: null
+    });
+  }
+  return json({ ok: false, code: "gemini_model_not_found", status: lastStatus, geminiUsed: false }, 502);
+}
+__name(handlePreviewWebsite, "handlePreviewWebsite");
+
 var worker_default = {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -20747,10 +20792,14 @@ var worker_default = {
         tenantSigningSecretConfigured: Boolean(env.NEXORA_AGENT_SHARED_SECRET),
         aiConfigured: Boolean(env.AI && typeof env.AI.run === "function"),
         aiModel: env.AI_MODEL || null,
+        geminiConfigured: Boolean(env.GEMINI_API_KEY),
         sentryConfigured: Boolean(env.SENTRY_DSN),
         version: env.BUILD_SHA || "preview",
         timestamp: (/* @__PURE__ */ new Date()).toISOString()
       });
+    }
+    if (request.method === "POST" && url.pathname === "/api/preview/v1/website") {
+      return handlePreviewWebsite(request, env);
     }
     const isControlRoute = url.pathname.startsWith(TOOL_PREFIX);
     const isAiRoute = url.pathname === AI_PREFIX;
