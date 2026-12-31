@@ -9,7 +9,10 @@ describe("telegram-comms rich HTML and strict preview allowlist", () => {
     expect(out.html).toContain("<b>NEXORA INTELLIGENCE</b>");
     expect(out.html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
     expect(out.html).not.toContain("<script>");
+    expect(out.html).toContain("HALI: JIBU TAYARI");
+    expect(out.html).not.toContain("🟢");
     expect(out.inlineButtons.length).toBe(1);
+    expect(out.inlineButtons[0][0].callback_data).toBe("nexora:status");
   });
 
   it("enforces explicit configured preview chat allowlist (rejects wildcards)", () => {
