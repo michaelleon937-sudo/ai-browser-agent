@@ -78,7 +78,8 @@ Customer profile: ${clip(JSON.stringify(b.profile ?? {}), 800)}`;
   const guard = SENSITIVE.test(text) || SENSITIVE.test(reply) || priceResult.requiresOwnerApproval;
   const lead = out.lead && out.lead.interest ? { interest: clip(out.lead.interest, 200), details: clip(out.lead.details, 1000) } : null;
   const sensitive = guard || out.sensitive === true || typeof out.sensitive !== "boolean";
-  const rich = formatRichTelegramHtml(reply, { sensitive, language: /\b(habari|asante|bei|huduma|tovuti)\b/i.test(text) ? "sw" : "en" });
+  const language = b?.profile?.language === "en" || b?.language === "en" ? "en" : "sw";
+  const rich = formatRichTelegramHtml(reply, { sensitive, language });
   return json({ ok: true, manager: "ai-browser-agent", model: used, reply, rich, sensitive, reason: sensitive ? (guard ? "inaomba quotation, punguzo, malipo, muda au lalamiko" : clip(out.reason || "needs owner approval", 200)) : "", lead });
 }
 function escTelegramHtml(value) {
@@ -99,25 +100,24 @@ export function isAllowlistedPreviewChat(chatId, env = {}) {
 
 export function formatRichTelegramHtml(reply, { sensitive = false, language = "sw" } = {}) {
   const isSw = language === "sw";
-  const status = sensitive ? "PENDING OWNER APPROVAL" : "IN PROGRESS";
-  const badge = sensitive ? "🟡" : "🟢";
+  const status = sensitive
+    ? (isSw ? "INASUBIRI IDHINI YA MMILIKI" : "OWNER REVIEW REQUIRED")
+    : (isSw ? "JIBU TAYARI" : "RESPONSE READY");
   const html = [
     "<b>NEXORA INTELLIGENCE</b>",
     "━━━━━━━━━━━━━━━━━━━━",
     escTelegramHtml(reply),
     "",
-    `${badge} <b>STATUS: ${status}</b>`,
-    isSw ? "<i>Karibu Nexora Intelligence.</i>" : "<i>Welcome to Nexora Intelligence.</i>",
-  ].join("\n");
+    (isSw ? "<b>HALI:</b>" : "<b>STATUS:</b>") + " " + status,
+    isSw ? "<i>Huduma kwa biashara, kwa uwazi na ushahidi.</i>" : "<i>Business technology, delivered with clarity.</i>",
+  ].join("\\n");
   return {
     parseMode: "HTML",
     html,
-    inlineButtons: [
-      [
-        { text: isSw ? "📋 Angalia Hatua" : "📋 View Progress", callback_data: "nexora:status" },
-        { text: isSw ? "💬 Wasiliana na Timu" : "💬 Contact Team", callback_data: "nexora:support" },
-      ],
-    ],
+    inlineButtons: [[
+      { text: isSw ? "Angalia Hatua" : "View Progress", callback_data: "nexora:status" },
+      { text: isSw ? "Wasiliana na Timu" : "Contact Team", callback_data: "nexora:support" },
+    ]],
   };
 }
 
