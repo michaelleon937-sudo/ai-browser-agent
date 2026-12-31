@@ -7,7 +7,6 @@ import {
   listAgents,
   getAgent,
   getAgentCount,
-  getContinuousAgentsForScheduler,
   FLEET_EVENTS,
   emit,
 } from '../../agents/fleet.js';
