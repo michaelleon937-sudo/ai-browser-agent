@@ -15,11 +15,12 @@ import { getFleetIntelligence, runFleetHealthCheck, runFleetEvaluation } from '.
 import { getSecondBrainSnapshot, getRecentSignals, recordSignal } from '../../agents/memory.js';
 import { runContinuousAgentTick } from '../../agents/cloudflare-continuous.js';
 import { bootContinuousAgents } from '../../agents/boot-continuous.js';
+import { isSchedulerRunning } from '../../scheduler/index.js';
 import { recommendAgentsForObjective } from '../../orchestration/fleet-bridge.js';
 
 export const fleetTools = {
   async 'fleet.status'(args = {}) {
-    return { ok: true, ...getFleetStatus() };
+    return { ok: true, ...getFleetStatus(), schedulerRunning: isSchedulerRunning(), schedulerMode: 'in-process' };
   },
 
   async 'fleet.list'(args = {}) {
@@ -70,16 +71,26 @@ export const fleetTools = {
   },
 
   async 'fleet.continuous'(args = {}) {
-    const continuous = getContinuousAgentsForScheduler();
+    const status = getFleetStatus();
+    const continuous = status.agents.filter((agent) => agent.continuous && agent.schedule);
     return {
       ok: true,
       count: continuous.length,
-      agents: continuous.map((a) => ({
-        id: a.id,
-        name: a.name,
-        schedule: a.schedule,
-        priority: a.priority,
-        status: a.status,
+      schedulerRunning: isSchedulerRunning(),
+      healthyCount: status.continuousHealthy,
+      neverRunCount: status.continuousNeverRun,
+      failedCount: status.continuousFailed,
+      agents: continuous.map((agent) => ({
+        id: agent.id,
+        name: agent.name,
+        schedule: agent.schedule,
+        priority: agent.priority,
+        status: agent.status,
+        operational: agent.operational,
+        executionState: agent.executionState,
+        lastRunAt: agent.lastRunAt,
+        runsTotal: agent.runsTotal,
+        consecutiveFailures: agent.consecutiveFailures,
       })),
     };
   },
@@ -90,7 +101,7 @@ export const fleetTools = {
   },
 
   async 'fleet.health'(args = {}) {
-    const report = runFleetHealthCheck();
+    const report = runFleetHealthCheck({ schedulerRunning: isSchedulerRunning() });
     return { ok: true, report };
   },
 
