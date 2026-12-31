@@ -19,7 +19,7 @@ function persistRuntime(agentId, runtime) {
       errorCount: runtime.errorCount,
       runsTotal: runtime.runsTotal,
       consecutiveFailures: runtime.consecutiveFailures,
-      updatedAt: new Date().toISOString(),
+      updatedAt: runtime.updatedAt || new Date().toISOString(),
     });
   } catch (err) {
     console.warn(`[fleet] runtime state persistence unavailable for ${agentId}:`, err?.message || err);
@@ -37,6 +37,7 @@ function ensureRuntime(agentId) {
       errorCount: Number(persisted.errorCount) || 0,
       runsTotal: Number(persisted.runsTotal) || 0,
       consecutiveFailures: Number(persisted.consecutiveFailures) || 0,
+      updatedAt: persisted.updatedAt || persisted.lastRunAt || null,
     });
   }
   return runtimeState.get(agentId);
@@ -60,6 +61,8 @@ export function listAgents({ type, continuous, status } = {}) {
         lastRunAt: rt.lastRunAt,
         runsTotal: rt.runsTotal,
         errorCount: rt.errorCount,
+        consecutiveFailures: rt.consecutiveFailures,
+        updatedAt: rt.updatedAt,
       };
     })
     .filter((a) => !status || a.status === status);
@@ -93,6 +96,7 @@ export function setAgentStatus(agentId, status, extra = {}) {
     rt.consecutiveFailures = 0;
   }
   if (status === AGENT_STATUS.RUNNING) rt.runsTotal += 1;
+  rt.updatedAt = new Date().toISOString();
   persistRuntime(agentId, rt);
   return rt;
 }
