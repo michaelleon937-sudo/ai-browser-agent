@@ -2,6 +2,7 @@
 // Multi-Agent Fleet Manager + lightweight Event Bus + Continuous Runner.
 
 import { nanoid } from 'nanoid';
+import { classifyFleetAgent, summarizeFleetStatus } from './fleet-status.js';
 import {
   listAgents as listRegistryAgents,
   getAgent as getRegistryAgent,
@@ -90,28 +91,36 @@ export function findAgentsForCapability(capability) {
 export function getFleetStatus() {
   const counts = getAgentCount();
   const agents = listAgents();
-  const running = agents.filter((a) => a.status === AGENT_STATUS.RUNNING).length;
-  const continuous = agents.filter((a) => a.continuous);
-  const continuousRunning = continuous.filter((a) => a.status === AGENT_STATUS.RUNNING || a.status === AGENT_STATUS.IDLE).length;
-
+  const summary = summarizeFleetStatus(agents);
   return {
     ok: true,
     totalAgents: counts.total,
-    activeAgents: counts.active,
+    // activeAgents means verified operational agents, not merely configured definitions.
+    activeAgents: summary.operationalAgents,
+    configuredActiveAgents: counts.active,
     continuousAgents: counts.continuous,
     orchestrators: counts.orchestrators,
-    currentlyRunning: running,
-    continuousHealthy: continuousRunning,
-    agents: agents.map((a) => ({
-      id: a.id,
-      name: a.name,
-      type: a.type,
-      status: a.status,
-      continuous: a.continuous,
-      lastRunAt: a.lastRunAt,
-      runsTotal: a.runsTotal,
-      priority: a.priority,
-    })),
+    currentlyRunning: summary.runningAgents,
+    ...summary,
+    agents: agents.map((agent) => {
+      const runtime = classifyFleetAgent(agent);
+      return {
+        id: agent.id,
+        name: agent.name,
+        type: agent.type,
+        status: agent.status,
+        continuous: agent.continuous,
+        schedule: agent.schedule || null,
+        lastRunAt: agent.lastRunAt,
+        updatedAt: agent.updatedAt || null,
+        runsTotal: agent.runsTotal,
+        errorCount: agent.errorCount,
+        consecutiveFailures: agent.consecutiveFailures || 0,
+        priority: agent.priority,
+        operational: runtime.operational,
+        executionState: runtime.executionState,
+      };
+    }),
   };
 }
 

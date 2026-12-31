@@ -8,13 +8,28 @@ import { runs, errors as dbErrors, tasks } from '../database/index.js';
 /**
  * Fleet Health Agent — runs periodically, reports stuck agents, high error rates, scheduler gaps.
  */
-export function runFleetHealthCheck() {
+export function runFleetHealthCheck({ schedulerRunning = null } = {}) {
   const status = getFleetStatus();
   const agents = listAgents();
   const recentRuns = runs.listRecent({ limit: 50 });
   const recentErrors = dbErrors.listRecent({ limit: 30 });
 
   const issues = [];
+
+  if (schedulerRunning === false && status.scheduledAgents > 0) {
+    issues.push({
+      severity: 'high',
+      code: 'scheduler_stopped',
+      message: "Scheduler is not running; " + status.scheduledAgents + " scheduled agents cannot execute.",
+    });
+  }
+  if (status.continuousNeverRun > 0) {
+    issues.push({
+      severity: 'medium',
+      code: 'scheduled_agents_never_run',
+      message: status.continuousNeverRun + " scheduled agents have no verified execution history.",
+    });
+  }
 
   // Agents stuck in RUNNING for too long (heuristic: no lastRunAt update logic yet → check consecutive failures)
   for (const a of agents) {
@@ -47,7 +62,13 @@ export function runFleetHealthCheck() {
     fleet: {
       totalAgents: status.totalAgents,
       continuous: status.continuousAgents,
+      scheduledAgents: status.scheduledAgents,
+      operationalAgents: status.operationalAgents,
+      neverRunAgents: status.neverRunAgents,
+      continuousHealthy: status.continuousHealthy,
+      continuousNeverRun: status.continuousNeverRun,
       currentlyRunning: status.currentlyRunning,
+      schedulerRunning,
     },
     recentRuns: recentRuns.length,
     failedRuns,
