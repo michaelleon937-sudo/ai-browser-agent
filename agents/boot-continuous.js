@@ -24,7 +24,6 @@ export function bootContinuousAgents(options = {}) {
   if (!options.tenantId && !currentTenant && typeof tasks.listTenantIds === 'function') {
     const tenantIds = tasks.listTenantIds();
     if (!tenantIds.length) tenantIds.push(LEGACY_TENANT);
-    if (!tenantIds.length) tenantIds.push(LEGACY_TENANT);
     const results = tenantIds.map((tenantId) => tenantId === LEGACY_TENANT
       ? bootContinuousAgents({ ...options, tenantId })
       : withTenant(tenantId, () => bootContinuousAgents({ ...options, tenantId })));
