@@ -14,7 +14,7 @@ test("irrelevant provider results trigger fallback",()=>{assert.ok(source.includ
 test("monitor-clients now has a buyer-intent query",()=>{const q=source.slice(source.indexOf("const QUERIES ="),source.indexOf("const REGIONS"));assert.ok(q.includes("monitor-clients"));assert.ok(q.includes("looking for an agency"));});
 test("funding monitor does not consume procurement-only APIs",()=>{assert.ok(source.includes("const useWorldBank=[\"monitor-opportunities\",\"monitor-news\",\"mon-tech-news\",\"mon-tenders-tz\""));assert.ok(source.includes("const useTed=[\"monitor-opportunities\",\"monitor-news\",\"mon-tech-news\"]"));});
 test("market research and reputation services have explicit fit labels",()=>{assert.equal(source.split("Market and competitor intelligence").length-1,2);});
-test("procurement notices must have a future deadline or be published within 90 days",()=>{assert.ok(source.includes("function isFreshProcurement(item)"));assert.ok(source.includes("deadline>=now"));assert.ok(source.includes("published>=now-90*86400000"));assert.ok(source.includes("parsed=procurement?parsed.filter(isFreshProcurement):parsed.filter(isRecentPublicEvidence)"));});
+test("procurement notices must have a future deadline or be published within 90 days",()=>{assert.ok(source.includes("function isFreshProcurement(item)"));assert.ok(source.includes("deadlines.some(value=>value>=now)"));assert.ok(source.includes("published.some(value=>value>=now-90*86400000"));assert.ok(source.includes("parsed=procurement?parsed.filter(isFreshProcurement):parsed.filter(isRecentPublicEvidence)"));});
 test("TED CPV scope excludes broad IT infrastructure and creative design",()=>{assert.ok(source.includes("classification-cpv IN (72413000 79310000 79340000 79341000 79342000 79413000)"));assert.ok(!source.includes("classification-cpv IN (72000000 72200000 72400000"));});
 test("generic software-development procurement is not a Nexora service-fit signal",()=>{assert.ok(!source.includes('terms:["software development","digital transformation"'));assert.ok(source.includes("survey analysis"));assert.ok(source.includes("economic research"));});
 test("successful providers with no qualified leads complete without retrying",()=>{assert.ok(source.includes("hadSuccessfulResponse=true;"));assert.ok(source.includes('outcome:"no_qualified_results"'));assert.ok(source.includes("if(hadSuccessfulResponse){"));});
@@ -32,7 +32,7 @@ test("provider candidate evidence is retained for rejected and accepted results"
 
 test("specific AI consulting partner buyer intent is recognized",()=>{assert.ok(source.includes("seeking an AI consulting partner"));const q=source.slice(source.indexOf("const QUERIES = {"),source.indexOf("\n};",source.indexOf("const QUERIES = {")));assert.ok(q.includes("mon-twitter-x"));assert.ok(q.includes("mon-ai-tools"));});
 
-test("all public search results must be dated within 90 days",()=>{assert.ok(source.includes("function isRecentPublicEvidence(item)"));assert.ok(source.includes("published>=now-90*86400000"));assert.ok(source.includes("parsed=procurement?parsed.filter(isFreshProcurement):parsed.filter(isRecentPublicEvidence)"));});
+test("all public search results must be dated within 90 days",()=>{assert.ok(source.includes("function isRecentPublicEvidence(item)"));assert.ok(source.includes("published.some(value=>value>=now-90*86400000"));assert.ok(source.includes("parsed=procurement?parsed.filter(isFreshProcurement):parsed.filter(isRecentPublicEvidence)"));});
 test("stale candidate evidence is retained with explicit freshness status",()=>{assert.ok(source.includes("freshnessStatus:procurement?"));assert.ok(source.includes("STALE_OR_EXPIRED"));assert.ok(source.includes("STALE_OR_UNDATED"));assert.ok(source.includes("_stale_or_undated"));});
 
 test("Hacker News and GitHub providers use service anchors",()=>{assert.ok(source.includes("const providerGroups="));assert.ok(source.includes("const serviceAnchors="));assert.ok(source.includes("const hnCandidates=serviceAnchors.slice(0,3)"));assert.ok(source.includes("const githubQuery="));});
@@ -41,7 +41,7 @@ test("the 90-agent catalogue contains no video, graphics or branding production 
 test("CRM and financial service demand monitors are included in public discovery",()=>{const start=source.indexOf("const QUERIES = {");const end=source.indexOf("\n};",start);const block=source.slice(start,end);for(const id of ["financial-core","crm-churn","crm-upsell","crm-onboarding","crm-nps","ops-sop","ops-dashboard","ops-crm-automation","ops-knowledge","ops-quotations","ops-booking-automation","ops-workflow-automation","growth-local-seo","growth-reputation","growth-ecommerce","growth-market-research","growth-competitor-intel","growth-social-analytics"])assert.ok(block.includes('"'+id+'"'));});
 
 
-import { fetchProviderWithRetry, isRetryableProviderStatus } from "../fleet-consumer/worker.js";
+import { fetchProviderWithRetry, isRetryableProviderStatus, parseEvidenceDates, isFreshProcurement, isRecentPublicEvidence, serviceFitLabels, relevance } from "../fleet-consumer/worker.js";
 test("transient provider HTTP statuses are retried but permanent errors are not",()=>{
   for(const status of [408,425,429,500,502,503,504])assert.equal(isRetryableProviderStatus(status),true);
   for(const status of [200,400,401,403,404])assert.equal(isRetryableProviderStatus(status),false);
@@ -92,4 +92,23 @@ test("Hacker News and GitHub fallback searches use service anchors, not an overl
   assert.match(source,/const serviceAnchors=serviceGroup\.split/);
   assert.match(source,/const hnCandidates=serviceAnchors\.slice\(0,3\)/);
   assert.match(source,/const githubQuery=/);
+});
+
+test("TED and GDELT date formats normalize into valid timestamps",()=>{
+  const ted=parseEvidenceDates("2026-12-31+01:00");
+  const gdelt=parseEvidenceDates("20261231T193000Z");
+  assert.equal(ted.length,1);assert.equal(gdelt.length,1);
+  assert.equal(new Date(ted[0]).toISOString(),"2026-12-30T23:00:00.000Z");
+  assert.equal(new Date(gdelt[0]).toISOString(),"2026-12-31T19:30:00.000Z");
+});
+test("TED procurement freshness accepts an open lot and rejects fully expired deadlines",()=>{
+  assert.equal(isFreshProcurement({publishedAt:"2026-12-31+01:00",deadline:"2027-01-14+01:00 2027-01-12+01:00"}),true);
+  assert.equal(isFreshProcurement({publishedAt:"2026-12-31+01:00",deadline:"2026-12-30+01:00 2026-12-31+01:00"}),false);
+  assert.equal(isRecentPublicEvidence({publishedAt:"20261231T193000Z"}),true);
+});
+test("live Lithuania marketing strategy tender matches Growth without any media-production terms",()=>{
+  const item={title:"Marketing and information campaign strategy development and technology marketing communication actions",summary:"Active public procurement notice; buyer Lithuanian Agrarian and Forest Sciences Centre; country Lithuania; deadline 2027-01-14+01:00; estimated value EUR 94,500"};
+  assert.ok(serviceFitLabels(item).includes("Digital marketing and SEO"));
+  assert.ok(relevance(item)>=4);
+  assert.ok(!serviceFitLabels(item).some(label=>/video|graphics|creative studio/i.test(label)));
 });

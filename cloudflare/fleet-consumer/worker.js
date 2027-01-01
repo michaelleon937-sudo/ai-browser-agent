@@ -230,12 +230,12 @@ function parseDuckDuckGo(html) {
     return {title:safeText(decodeHtmlEntities(segment.slice(titleStart,titleEnd)),1200),url,summary:safeText(decodeHtmlEntities(sn.slice(snStart,snEnd<0?sn.length:snEnd)),1800),source:"DuckDuckGo Search"};
   }).filter(x=>x&&x.title&&(x.url.startsWith("https://")||x.url.startsWith("http://")));
 }
-function relevance(item) {
+export function relevance(item) {
   const text=(item.title+" "+item.summary).toLowerCase();
   const groups=[
     {label:"Website and landing pages",terms:["website","web site","web design","web development","landing page","site redesign","website maintenance","website migration","website accessibility","web accessibility","website performance","website copywriting","website content","booking website","appointment booking"]},
     {label:"E-commerce",terms:["ecommerce","e-commerce","online store","online shop"]},
-    {label:"Digital marketing and SEO",terms:["digital marketing","seo services","search engine optimization","local seo","seo audit","marketing agency","lead generation","social media analytics","social media performance","content marketing"]},
+    {label:"Digital marketing and SEO",terms:["digital marketing","seo services","search engine optimization","local seo","seo audit","marketing agency","lead generation","social media analytics","social media performance","content marketing","marketing strategy","marketing communication","marketing communications","marketing communication actions","technology marketing communication","information campaign strategy","campaign strategy","campaign planning","campaign management","digital campaign","social media campaign","media planning"]},
     {label:"AI and workflow automation",terms:["ai automation","workflow automation","business workflow automation","business process automation","ai chatbot","chatbot","customer support automation","artificial intelligence","crm automation","appointment automation","booking automation","document automation","proposal automation","employee knowledge assistant","internal knowledge assistant","sop assistant"]},
     {label:"CRM and customer operations",terms:["crm implementation","crm automation","customer relationship management","customer support platform","lead management","customer management","customer service automation"]},
     {label:"Market and competitor intelligence",terms:["market research","market analysis","economic research","survey analysis","survey research","competitor analysis","competitive intelligence","market intelligence","customer research","consumer research","customer feedback analysis","reputation management","review management"]},
@@ -285,12 +285,12 @@ function makeOutreachDraft(item,agentId,evidenceId) {
     approvalRequired:true
   };
 }
-function serviceFitLabels(item) {
+export function serviceFitLabels(item) {
   const text=(item.title+" "+item.summary).toLowerCase();
   const groups=[
     {label:"Website and landing pages",terms:["website","web site","web design","web development","landing page","site redesign","website maintenance","website migration","website accessibility","web accessibility","website performance","website copywriting","website content","booking website","appointment booking"]},
     {label:"E-commerce",terms:["ecommerce","e-commerce","online store","online shop"]},
-    {label:"Digital marketing and SEO",terms:["digital marketing","seo services","search engine optimization","local seo","seo audit","marketing agency","lead generation","social media analytics","social media performance","content marketing"]},
+    {label:"Digital marketing and SEO",terms:["digital marketing","seo services","search engine optimization","local seo","seo audit","marketing agency","lead generation","social media analytics","social media performance","content marketing","marketing strategy","marketing communication","marketing communications","marketing communication actions","technology marketing communication","information campaign strategy","campaign strategy","campaign planning","campaign management","digital campaign","social media campaign","media planning"]},
     {label:"AI and workflow automation",terms:["ai automation","workflow automation","business workflow automation","business process automation","ai chatbot","chatbot","customer support automation","artificial intelligence","crm automation","appointment automation","booking automation","document automation","proposal automation","employee knowledge assistant","internal knowledge assistant","sop assistant"]},
     {label:"CRM and customer operations",terms:["crm implementation","crm automation","customer relationship management","customer support platform","lead management","customer management","customer service automation"]},
     {label:"Market and competitor intelligence",terms:["market research","market analysis","economic research","survey analysis","survey research","competitor analysis","competitive intelligence","market intelligence","customer research","consumer research","customer feedback analysis","reputation management","review management"]},
@@ -351,17 +351,27 @@ export async function fetchProviderWithRetry(candidate, fetchImpl = fetch, wait 
   }
   throw lastError || new Error("provider_request_failed");
 }
-function isRecentPublicEvidence(item) {
-  const published=Date.parse(String(item.publishedAt||""));
-  const now=Date.now();
-  return Number.isFinite(published)&&published>=now-90*86400000&&published<=now+86400000;
+export function parseEvidenceDates(value) {
+  const raw=String(value||"").trim();
+  const candidates=raw.match(/\d{8}T\d{6}Z|\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})?|[+-]\d{2}:\d{2})?/g)||[];
+  return candidates.map(candidate=>{
+    if(/^\d{8}T\d{6}Z$/.test(candidate)) return Date.parse(candidate.slice(0,4)+"-"+candidate.slice(4,6)+"-"+candidate.slice(6,8)+"T"+candidate.slice(9,11)+":"+candidate.slice(11,13)+":"+candidate.slice(13,15)+"Z");
+    if(/^\d{4}-\d{2}-\d{2}[+-]\d{2}:\d{2}$/.test(candidate)) return Date.parse(candidate.slice(0,10)+"T00:00:00"+candidate.slice(10));
+    if(/^\d{4}-\d{2}-\d{2}$/.test(candidate)) return Date.parse(candidate+"T00:00:00Z");
+    return Date.parse(candidate);
+  }).filter(Number.isFinite);
 }
-function isFreshProcurement(item) {
+export function isRecentPublicEvidence(item) {
+  const published=parseEvidenceDates(item.publishedAt);
   const now=Date.now();
-  const deadline=Date.parse(String(item.deadline||""));
-  if(Number.isFinite(deadline)) return deadline>=now;
-  const published=Date.parse(String(item.publishedAt||""));
-  return Number.isFinite(published)&&published>=now-90*86400000;
+  return published.some(value=>value>=now-90*86400000&&value<=now+86400000);
+}
+export function isFreshProcurement(item) {
+  const now=Date.now();
+  const deadlines=parseEvidenceDates(item.deadline);
+  if(deadlines.length) return deadlines.some(value=>value>=now);
+  const published=parseEvidenceDates(item.publishedAt);
+  return published.some(value=>value>=now-90*86400000&&value<=now+86400000);
 }
 async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   const region=REGIONS[Math.floor(Date.now()/900000)%REGIONS.length];
@@ -398,7 +408,7 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
       if(!response.ok){providerErrors.push(candidate.name+"_http_"+response.status);continue;}
       hadSuccessfulResponse=true;
       let parsed=[];
-      if(candidate.kind==="json"){const data=await response.json();parsed=(data.articles||[]).map(a=>({title:safeText(a.title,1200),url:String(a.url||""),publishedAt:a.seendate||"",summary:"",source:a.domain||a.sourcecountry||"GDELT"})).filter(x=>x.title&&(x.url.startsWith("https://")||x.url.startsWith("http://")));}
+      if(candidate.kind==="json"){const data=await response.json();parsed=(data.articles||[]).map(a=>({title:safeText(a.title,1200),url:String(a.url||""),publishedAt:String(a.seendate||a.date||""),summary:"",source:a.domain||a.sourcecountry||"GDELT"})).filter(x=>x.title&&(x.url.startsWith("https://")||x.url.startsWith("http://")));}
       else if(candidate.kind==="worldbank"){
         const data=await response.json();
         const rawRows=data.procnotices||data.procNotices||data.rows||data.results||data.notices||[];
