@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 const source = readFileSync(new URL("../fleet-consumer/worker.js", import.meta.url), "utf8");
 test("the 90-agent registry is unique",()=>{const m=source.match(/const AGENT_IDS = "([^"]+)"/);assert.ok(m);const ids=m[1].split(/\s+/);assert.equal(ids.length,90);assert.equal(new Set(ids).size,90);});
-test("30 continuous agents are scheduled",()=>{const m=source.match(/const CONTINUOUS = \[([\s\S]*?)\]\.map/);assert.ok(m);assert.equal([...m[1].matchAll(/\["([^"]+)","([^"]+)"\]/g)].length,30);});
+test("67 unique agents have Cron schedules",()=>{const start=source.indexOf("const CONTINUOUS = [");const end=source.indexOf("].map",start);const block=source.slice(start,end);const a=[...block.matchAll(/\["([^"]+)","([^"]+)"\]/g)];assert.equal(a.length,67);assert.equal(new Set(a.map(x=>x[1])).size,67);});
 test("global search includes four free providers",()=>{for(const n of ["GDELT Global News API","DuckDuckGo HTML Search","Bing Search RSS","Google News RSS"])assert.ok(source.includes(n));});
 test("opportunities require service fit and explicit buyer intent",()=>assert.ok(source.includes("if(!serviceFit.length||!intentSignals.length)return 0;")));
 test("weak hiring, agency and vendor words cannot qualify by themselves",()=>{const m=source.match(/const intentTerms=\[([^\]]+)\]/);assert.ok(m);for(const weak of ["agency","vendor","supplier","contract","partnership","hiring","looking for","seeking"])assert.ok(!m[1].includes("\""+weak+"\""));});
@@ -21,3 +21,7 @@ test("successful providers with no qualified leads complete without retrying",()
 test("all-provider outages still throw into Queue retry/backoff",()=>assert.ok(source.includes('throw new Error("all_search_providers_failed:"')));
 test("all nine miracle layers remain defined",()=>{const m=source.match(/const layers=\[([\s\S]*?)\n  \];/);assert.ok(m);assert.equal([...m[1].matchAll(/agentId:"([^"]+)"/g)].length,9);});
 test("outreach remains approval-only and unsent",()=>{for(const v of ['status:"PENDING_HUMAN_APPROVAL"','outboundStatus:"NOT_SENT"','recipient:null','approvalRequired:true'])assert.ok(source.includes(v));});
+
+test("66 public-discovery agents have role-specific query maps",()=>{const start=source.indexOf("const QUERIES = {");const end=source.indexOf("\n};",start);const block=source.slice(start,end);const ids=[...block.matchAll(/^  "([^"]+)":/gm)].map(x=>x[1]);assert.equal(ids.length,66);const c=source.indexOf("const CONTINUOUS = [");const ce=source.indexOf("].map",c);const scheduled=[...source.slice(c,ce).matchAll(/\["([^"]+)","([^"]+)"\]/g)].map(x=>x[1]);assert.ok(ids.every(id=>scheduled.includes(id)));});
+test("retired Creative Studio agents are not reactivated for prospecting",()=>{const start=source.indexOf("const QUERIES = {");const end=source.indexOf("\n};",start);const block=source.slice(start,end);for(const id of ["cre-logo","cre-3d","cre-video-script","cre-brand-kit"])assert.ok(!block.includes(id));});
+test("CRM lifecycle and visual QA agents are not falsely marked as public discovery",()=>{const start=source.indexOf("const QUERIES = {");const end=source.indexOf("\n};",start);const block=source.slice(start,end);for(const id of ["crm-churn","crm-upsell","crm-onboarding","crm-nps","qa-visual"])assert.ok(!block.includes(id));});
