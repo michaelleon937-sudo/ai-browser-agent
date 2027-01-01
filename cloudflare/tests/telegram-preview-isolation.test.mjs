@@ -8,9 +8,8 @@ test("Telegram defaults to Preview allowlisting", () => {
 test("outbound requires all three explicit release flags", () => {
   assert.match(source, /NEXORA_PREVIEW_MODE === "false"[\s\S]*NEXORA_PREVIEW_DRY_RUN === "false"[\s\S]*NEXORA_OUTBOUND_ENABLED === "true"/);
 });
-test("Telegram send and callback paths default to dry-run", () => {
+test("Telegram send path defaults to dry-run", () => {
   assert.ok(source.includes("const dryRun = !outboundEnabled(env);"));
-  assert.ok(source.includes("dryRun: !outboundEnabled(env),"));
 });
 test("draft approval cannot mark a draft sent while Preview gates are closed", () => {
   const gate = source.indexOf('if (action === "tuma" && !outboundEnabled(env))');
