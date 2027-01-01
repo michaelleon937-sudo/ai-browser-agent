@@ -78,14 +78,14 @@ const QUERIES = {
   "mon-africa-biz":"(\"digital transformation tender\" OR \"ICT services RFP\" OR \"ecommerce development\") Africa",
   "mon-client-mentions":"(\"looking for an agency\" OR \"seeking a vendor\" OR \"need help with\") (\"website relaunch\" OR \"digital marketing\" OR \"ecommerce development\")",
   "mon-google-alerts":"(\"looking for an agency\" OR \"need an agency\" OR \"request a quote\" OR RFP) (\"web design\" OR \"website redesign\" OR \"CRM automation\" OR \"AI chatbot\")",
-  "mon-twitter-x":"site:x.com (\"looking for an agency\" OR \"seeking a vendor\" OR \"need help with\" OR RFP) (\"web development\" OR \"marketing agency\" OR automation)",
+  "mon-twitter-x":"site:x.com (\"looking for an agency\" OR \"seeking an AI consulting partner\" OR \"looking for an AI consultant\" OR \"seeking a vendor\" OR \"need help with\" OR RFP) (\"web development\" OR \"marketing agency\" OR automation)",
   "mon-linkedin-signals":"site:linkedin.com/posts (\"looking for an agency\" OR \"seeking a vendor\" OR \"request for proposal\") (\"digital marketing\" OR \"website development\" OR CRM)",
   "mon-funding":"(\"startup funding\" OR \"Series A\" OR \"growth capital\") (\"looking for an agency\" OR \"seeking a vendor\" OR \"request for proposal\") (website OR ecommerce OR CRM OR automation)",
   "mon-tenders-tz":"site:go.tz (tender OR RFP OR procurement) (\"ICT services\" OR \"website development\" OR \"software development\")",
   "mon-tenders-ke":"site:go.ke (tender OR RFP OR procurement) (\"ICT services\" OR \"website development\" OR \"software development\")",
   "mon-tenders-ug":"site:go.ug (tender OR RFP OR procurement) (\"ICT services\" OR \"website development\" OR \"software development\")",
   "mon-crypto-web3":"(\"web3\" OR blockchain) (\"seeking an agency\" OR \"looking for a vendor\" OR RFP) (\"website development\" OR \"digital marketing\" OR automation)",
-  "mon-ai-tools":"(\"AI customer support\" OR \"AI chatbot\" OR \"workflow automation\") (\"looking for a vendor\" OR \"seeking a provider\" OR procurement OR RFP)",
+  "mon-ai-tools":"(\"AI customer support\" OR \"AI chatbot\" OR \"workflow automation\") (\"looking for a vendor\" OR \"seeking an AI consulting partner\" OR \"looking for an AI consultant\" OR \"seeking a provider\" OR procurement OR RFP)",
   "mon-cloudflare":"(\"Cloudflare partner\" OR \"Cloudflare consultant\" OR \"Workers developer\") (\"looking for a consultant\" OR \"seeking a vendor\" OR RFP OR tender)",
   "mon-github-trends":"(\"seeking a software vendor\" OR \"looking for an agency\" OR RFP) (startup OR company OR business) (\"software development\" OR \"web application\")",
   "browser-core":"(\"request for proposal\" OR RFP OR \"looking for a provider\") (\"website development\" OR \"business workflow automation\" OR \"CRM automation\")",
@@ -136,7 +136,6 @@ const QUERIES = {
   "ind-realestate":"(\"request for proposal\" OR \"seeking a vendor\" OR \"looking for an agency\") (\"real estate\" OR property) (\"website development\" OR \"CRM automation\" OR \"digital marketing\")",
 
   "mon-regulatory":"(\"request for proposal\" OR RFP OR \"seeking a provider\") (\"business process documentation\" OR \"employee knowledge assistant\" OR \"SOP assistant\" OR \"document automation\")",
-
 };
 const REGIONS = [{gl:"US",hl:"en-US"},{gl:"GB",hl:"en-GB"},{gl:"CA",hl:"en-CA"},{gl:"AU",hl:"en-AU"},{gl:"IN",hl:"en-IN"},{gl:"SG",hl:"en-SG"},{gl:"ZA",hl:"en-ZA"},{gl:"NG",hl:"en-NG"},{gl:"KE",hl:"en-KE"},{gl:"TZ",hl:"en-TZ"},{gl:"AE",hl:"en-AE"},{gl:"DE",hl:"de-DE"},{gl:"FR",hl:"fr-FR"},{gl:"JP",hl:"ja-JP"},{gl:"BR",hl:"pt-BR"},{gl:"MX",hl:"es-MX"}];
 const nowIso = () => new Date().toISOString();
@@ -211,7 +210,7 @@ function relevance(item) {
     {label:"Software and digital transformation",terms:["digital transformation","business software","web application","business systems integration"]}
   ];
   const serviceFit=groups.filter(g=>g.terms.some(term=>text.includes(term))).map(g=>g.label);
-  const intentTerms=["request for proposal","request for quotation","request for bids","invitation to tender","invitation to bid","rfp","tender","procurement","soliciting bids","requesting proposals","request a quote","looking for an agency","looking for a vendor","looking for a provider","looking for a consultant","looking for a web designer","looking for a developer","looking for help with","seeking an agency","seeking a vendor","seeking a provider","seeking a consultant","need an agency","need a vendor","need a provider","need help with","vendor wanted","agency wanted"];
+  const intentTerms=["request for proposal", "request for quotation", "request for bids", "invitation to tender", "invitation to bid", "rfp", "tender", "procurement", "soliciting bids", "requesting proposals", "request a quote", "looking for an agency", "looking for a vendor", "looking for a provider", "looking for a consultant", "looking for a web designer", "looking for a developer", "looking for help with", "seeking an AI consulting partner", "looking for an AI consulting partner", "seeking an AI consultant", "looking for an AI consultant", "seeking an automation partner", "looking for an automation partner", "seeking an implementation partner", "seeking a technology partner", "seeking an integration partner", "seeking an agency", "seeking a vendor", "seeking a provider", "seeking a consultant", "need an agency", "need a vendor", "need a provider", "need help with", "vendor wanted", "agency wanted"];
   const businessTerms=["expansion","funding","launch","new market","hiring","growth","partnership","new product"];
   const intentSignals=intentTerms.filter(term=>text.includes(term));
   const businessSignals=businessTerms.filter(term=>text.includes(term));

@@ -29,3 +29,5 @@ test("CRM lifecycle and visual QA agents are not falsely marked as public discov
 test("Hacker News and GitHub fallback adapters parse public JSON and use recent dates",()=>{assert.ok(source.includes('candidate.kind==="hn"'));assert.ok(source.includes('candidate.kind==="github"'));assert.ok(source.includes("created_at_i%3E"));assert.ok(source.includes("is:issue is:open updated:>="));assert.ok(source.includes("providerQuery=q.replace"));});
 
 test("provider candidate evidence is retained for rejected and accepted results",()=>{assert.ok(source.includes("providerAudit.push"));assert.ok(source.includes("candidateAudit:providerAudit.slice(0,40)"));assert.ok(source.includes("const candidateAudit=providerAudit.slice(0,40);"));assert.ok(source.includes("publishedAt:item.publishedAt||null"));});
+
+test("specific AI consulting partner buyer intent is recognized",()=>{assert.ok(source.includes("seeking an AI consulting partner"));const q=source.slice(source.indexOf("const QUERIES = {"),source.indexOf("\n};",source.indexOf("const QUERIES = {")));assert.ok(q.includes("mon-twitter-x"));assert.ok(q.includes("mon-ai-tools"));});
