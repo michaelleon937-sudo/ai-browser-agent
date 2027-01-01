@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 const source = readFileSync(new URL("../fleet-consumer/worker.js", import.meta.url), "utf8");
 test("the 90-agent registry is unique",()=>{const m=source.match(/const AGENT_IDS = "([^"]+)"/);assert.ok(m);const ids=m[1].split(/\s+/);assert.equal(ids.length,90);assert.equal(new Set(ids).size,90);});
 test("83 unique agents have Cron schedules",()=>{const start=source.indexOf("const CONTINUOUS = [");const end=source.indexOf("].map",start);const block=source.slice(start,end);const a=[...block.matchAll(/\["([^"]+)","([^"]+)"\]/g)];assert.equal(a.length,83);assert.equal(new Set(a.map(x=>x[1])).size,83);});
-test("global search includes six no-key public providers",()=>{for(const n of ["GDELT Global News API","DuckDuckGo HTML Search","Bing Search RSS","Google News RSS","Hacker News Algolia","GitHub Issues Search"])assert.ok(source.includes(n));});
+test("global search includes six no-key public providers",()=>{for(const n of ["GDELT Global News API","DuckDuckGo HTML Search","Bing News RSS","Google News RSS","Hacker News Algolia","GitHub Issues Search"])assert.ok(source.includes(n));});
 test("opportunities require service fit and explicit buyer intent",()=>assert.ok(source.includes("if(!serviceFit.length||!intentSignals.length)return 0;")));
 test("weak hiring, agency and vendor words cannot qualify by themselves",()=>{const m=source.match(/const intentTerms=\[([^\]]+)\]/);assert.ok(m);for(const weak of ["agency","vendor","supplier","contract","partnership","hiring","looking for","seeking"])assert.ok(!m[1].includes("\""+weak+"\""));});
 test("recruitment and sponsorship posts are disqualified",()=>{assert.ok(source.includes("const disqualifiers=["));for(const term of ["job opportunity","internship","salary","recruitment","sponsor deal","sponsorship"])assert.ok(source.includes('"'+term+'"'));});
@@ -35,7 +35,7 @@ test("specific AI consulting partner buyer intent is recognized",()=>{assert.ok(
 test("all public search results must be dated within 90 days",()=>{assert.ok(source.includes("function isRecentPublicEvidence(item)"));assert.ok(source.includes("published>=now-90*86400000"));assert.ok(source.includes("parsed=procurement?parsed.filter(isFreshProcurement):parsed.filter(isRecentPublicEvidence)"));});
 test("stale candidate evidence is retained with explicit freshness status",()=>{assert.ok(source.includes("freshnessStatus:procurement?"));assert.ok(source.includes("STALE_OR_EXPIRED"));assert.ok(source.includes("STALE_OR_UNDATED"));assert.ok(source.includes("_stale_or_undated"));});
 
-test("Hacker News and GitHub providers use simplified phrase anchors",()=>{assert.ok(source.includes("const providerGroups="));assert.ok(source.includes("const providerTerms="));assert.ok(source.includes("const githubQuery=hnQuery"));});
+test("Hacker News and GitHub providers use service anchors",()=>{assert.ok(source.includes("const providerGroups="));assert.ok(source.includes("const serviceAnchors="));assert.ok(source.includes("const hnCandidates=serviceAnchors.slice(0,3)"));assert.ok(source.includes("const githubQuery="));});
 
 test("the 90-agent catalogue contains no video, graphics or branding production roles",()=>{const core=readFileSync(new URL("../../agents/catalogue.js",import.meta.url),"utf8");const extra=readFileSync(new URL("../../agents/definitions-extra.js",import.meta.url),"utf8");const ids=[...((core+extra).matchAll(/\bid:\s*'([^']+)'/g))].map(x=>x[1]);assert.equal(ids.length,90);assert.equal(new Set(ids).size,90);for(const id of ["creative-core","pres-pitch","pres-social","cre-logo","cre-brand-kit","cre-social-pack","cre-presentation","cre-video-script","cre-3d","cre-print","cre-ui-mock","cre-motion","cre-packaging"])assert.ok(!ids.includes(id));assert.ok(!/capabilities:\s*\[[^\]]*'creative'/.test(core+extra));});
 test("CRM and financial service demand monitors are included in public discovery",()=>{const start=source.indexOf("const QUERIES = {");const end=source.indexOf("\n};",start);const block=source.slice(start,end);for(const id of ["financial-core","crm-churn","crm-upsell","crm-onboarding","crm-nps","ops-sop","ops-dashboard","ops-crm-automation","ops-knowledge","ops-quotations","ops-booking-automation","ops-workflow-automation","growth-local-seo","growth-reputation","growth-ecommerce","growth-market-research","growth-competitor-intel","growth-social-analytics"])assert.ok(block.includes('"'+id+'"'));});
@@ -76,4 +76,20 @@ test("TED procurement query is constrained to the rolling 90-day publication win
 test("World Bank procurement source is not narrowed to a single generic free-text term",()=>{
   const source=readFileSync(new URL("../fleet-consumer/worker.js",import.meta.url),"utf8");
   assert.match(source,/new URLSearchParams\(\{format:"json",rows:"50",os:"0",srt:"noticedate desc,id asc"\}\)/);
+});
+
+test("TED procurement query sorts the most recent publication dates first",()=>{
+  const source=readFileSync(new URL("../fleet-consumer/worker.js",import.meta.url),"utf8");
+  assert.match(source,/SORT BY publication-date DESC/);
+});
+test("Bing uses its News RSS endpoint and general web providers omit unsupported after syntax",()=>{
+  const source=readFileSync(new URL("../fleet-consumer/worker.js",import.meta.url),"utf8");
+  assert.match(source,/www\.bing\.com\/news\/search\?format=rss/);
+  assert.match(source,/encodeURIComponent\(providerQuery\)/);
+});
+test("Hacker News and GitHub fallback searches use service anchors, not an overly narrow buyer-intent phrase pair",()=>{
+  const source=readFileSync(new URL("../fleet-consumer/worker.js",import.meta.url),"utf8");
+  assert.match(source,/const serviceAnchors=serviceGroup\.split/);
+  assert.match(source,/const hnCandidates=serviceAnchors\.slice\(0,3\)/);
+  assert.match(source,/const githubQuery=/);
 });

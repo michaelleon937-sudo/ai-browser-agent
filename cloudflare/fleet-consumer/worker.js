@@ -369,16 +369,18 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   const localized={DE:"(Webentwicklung OR Website-Redesign OR digitales Marketing OR KI-Automatisierung) (Ausschreibung OR Anbieter gesucht)",FR:"(creation site web OR refonte site web OR marketing numerique OR automatisation IA) (appel d offres OR prestataire recherche)",JP:"(ウェブサイト制作 OR デジタルマーケティング OR AI自動化) (入札 OR 依頼 OR 募集)",BR:"(desenvolvimento de sites OR marketing digital OR automacao com IA) (licitacao OR fornecedor)",MX:"(desarrollo web OR marketing digital OR automatizacion IA) (licitacion OR proveedor)"};
   const q=(localized[region.gl]?localized[region.gl]+" ":"")+query+" after:"+since;
   const googleUrl="https://news.google.com/rss/search?q="+encodeURIComponent(q)+"&hl="+region.hl+"&gl="+region.gl+"&ceid="+region.gl+":"+region.hl.split("-")[0];
-  const bingUrl="https://www.bing.com/search?format=rss&q="+encodeURIComponent(q)+"&cc="+region.gl;
-  const ddgUrl="https://html.duckduckgo.com/html/?q="+encodeURIComponent(q)+"&kl="+region.gl.toLowerCase()+"-en&df=w";
-  const gdeltUrl="https://api.gdeltproject.org/api/v2/doc/doc?query="+encodeURIComponent(q)+"&mode=ArtList&format=json&maxrecords=10&sort=DateDesc";
   const providerQuery=q.replace(/site:\S+/gi,"").replace(/\s+after:\d{4}-\d{2}-\d{2}/gi,"").trim();
+  const bingUrl="https://www.bing.com/news/search?format=rss&q="+encodeURIComponent(providerQuery)+"&cc="+region.gl;
+  const ddgUrl="https://html.duckduckgo.com/html/?q="+encodeURIComponent(providerQuery)+"&kl="+region.gl.toLowerCase()+"-en";
+  const searchStart=new Date(Date.now()-90*86400000).toISOString().replace(/[-:T.Z]/g,"").slice(0,14);
+  const searchEnd=new Date().toISOString().replace(/[-:T.Z]/g,"").slice(0,14);
+  const gdeltUrl="https://api.gdeltproject.org/api/v2/doc/doc?query="+encodeURIComponent(providerQuery)+"&mode=ArtList&format=json&maxrecords=10&sort=DateDesc&startdatetime="+searchStart+"&enddatetime="+searchEnd;
   const providerGroups=[...providerQuery.matchAll(/\(([^)]*)\)/g)];
-  const providerTerms=providerGroups.map(match=>{const phrase=match[1].match(/"([^"]+)"/);return phrase?'"'+phrase[1]+'"':match[1].split(/\s+OR\s+/i)[0].trim();}).filter(Boolean).join(" ");
-  const hnQuery=providerTerms||providerQuery.replace(/[()"]/g," ");
-  const hnSince=Math.floor(Date.now()/1000)-7*86400;
-  const hnUrl="https://hn.algolia.com/api/v1/search_by_date?query="+encodeURIComponent(hnQuery)+"&tags=story&hitsPerPage=10&numericFilters=created_at_i%3E"+hnSince;
-  const githubQuery=hnQuery+" is:issue is:open created:>="+since;
+  const serviceGroup=providerGroups[1]?.[1]||providerGroups[0]?.[1]||providerQuery;
+  const serviceAnchors=serviceGroup.split(/\s+OR\s+/i).map(term=>term.replace(/[()\"]/g,"").trim()).filter(Boolean);
+  const hnSince=Math.floor(Date.now()/1000)-90*86400;
+  const hnCandidates=serviceAnchors.slice(0,3).map(term=>({name:"Hacker News Algolia ("+term+")",url:"https://hn.algolia.com/api/v1/search_by_date?query="+encodeURIComponent(term)+"&tags=story&hitsPerPage=10&numericFilters=created_at_i%3E"+hnSince,kind:"hn",timeout:10000}));
+  const githubQuery="("+serviceAnchors.slice(0,4).map(term=>'\"'+term+'\"').join(" OR ")+") is:issue is:open created:>="+since;
   const githubUrl="https://api.github.com/search/issues?q="+encodeURIComponent(githubQuery)+"&per_page=10&sort=created&order=desc";
   const wbParams=new URLSearchParams({format:"json",rows:"50",os:"0",srt:"noticedate desc,id asc"});
   const wbCountries={"mon-tenders-tz":"Tanzania","mon-tenders-ke":"Kenya","mon-tenders-ug":"Uganda"};
@@ -386,9 +388,9 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   const wbUrl="https://search.worldbank.org/api/v2/procnotices?"+wbParams.toString();
   const useWorldBank=["monitor-opportunities","monitor-news","mon-tech-news","mon-tenders-tz","mon-tenders-ke","mon-tenders-ug"].includes(agentId);
   const tedSince=new Date(Date.now()-90*86400000).toISOString().slice(0,10).replace(/-/g,"");
-  const tedBody={query:"notice-type IN (cn-standard) AND classification-cpv IN (72413000 79310000 79340000 79341000 79342000 79413000) AND publication-date>="+tedSince,fields:["publication-number","notice-title","buyer-name","buyer-country","publication-date","classification-cpv","deadline-receipt-tender-date-lot","estimated-value-glo","links"],limit:25,scope:"ACTIVE",checkQuerySyntax:false,paginationMode:"PAGE_NUMBER",page:1,onlyLatestVersions:true};
+  const tedBody={query:"notice-type IN (cn-standard) AND classification-cpv IN (72413000 79310000 79340000 79341000 79342000 79413000) AND publication-date>="+tedSince+" SORT BY publication-date DESC",fields:["publication-number","notice-title","buyer-name","buyer-country","publication-date","classification-cpv","deadline-receipt-tender-date-lot","estimated-value-glo","links"],limit:25,scope:"ACTIVE",checkQuerySyntax:false,paginationMode:"PAGE_NUMBER",page:1,onlyLatestVersions:true};
   const useTed=["monitor-opportunities","monitor-news","mon-tech-news"].includes(agentId);
-  const providers=[...(useWorldBank?[{name:"The World Bank: Procurement Notices API",url:wbUrl,kind:"worldbank",timeout:12000}]:[]),...(useTed?[{name:"TED Search API",url:"https://api.ted.europa.eu/v3/notices/search",method:"POST",body:tedBody,kind:"ted",timeout:15000}]:[]),{name:"GDELT Global News API",url:gdeltUrl,kind:"json",timeout:20000},{name:"DuckDuckGo HTML Search",url:ddgUrl,kind:"html",timeout:15000},{name:"Bing Search RSS",url:bingUrl,kind:"rss",timeout:10000},{name:"Hacker News Algolia",url:hnUrl,kind:"hn",timeout:10000},{name:"GitHub Issues Search",url:githubUrl,kind:"github",timeout:10000},{name:"Google News RSS",url:googleUrl,kind:"rss",timeout:10000}];
+  const providers=[...(useWorldBank?[{name:"The World Bank: Procurement Notices API",url:wbUrl,kind:"worldbank",timeout:12000}]:[]),...(useTed?[{name:"TED Search API",url:"https://api.ted.europa.eu/v3/notices/search",method:"POST",body:tedBody,kind:"ted",timeout:15000}]:[]),{name:"GDELT Global News API",url:gdeltUrl,kind:"json",timeout:20000},{name:"DuckDuckGo HTML Search",url:ddgUrl,kind:"html",timeout:15000},{name:"Bing News RSS",url:bingUrl,kind:"rss",timeout:10000},...hnCandidates,{name:"GitHub Issues Search",url:githubUrl,kind:"github",timeout:10000},{name:"Google News RSS",url:googleUrl,kind:"rss",timeout:10000}];
   let items=[],provider="",providerErrors=[],hadSuccessfulResponse=false,providerItemCount=0,providerAudit=[];
   for(const candidate of providers){
     try{
