@@ -1,4 +1,4 @@
-const AGENT_IDS = "browser-core research-core creative-core financial-core outreach-core website-core orchestrator-main monitor-news monitor-clients monitor-competitors monitor-opportunities pres-pitch pres-report pres-social fin-pricing fin-roi fin-cost res-market res-persona res-seo out-linkedin out-email out-followup mon-tech-news mon-design-trends mon-africa-biz mon-client-mentions mon-google-alerts mon-twitter-x mon-linkedin-signals mon-funding mon-tenders-tz mon-tenders-ke mon-tenders-ug mon-crypto-web3 mon-ai-tools mon-cloudflare mon-github-trends mon-regulatory cre-logo cre-brand-kit cre-social-pack cre-presentation cre-video-script cre-3d cre-print cre-ui-mock cre-motion cre-packaging res-competitor-deep res-customer-interview res-pricing-intel res-content-gap res-local-seo res-industry-report res-talent sales-proposal sales-quote sales-case-study sales-objection sales-pipeline sales-discovery crm-lead-score crm-enrich crm-churn crm-upsell crm-onboarding crm-nps web-landing web-seo-audit web-performance web-accessibility web-copy web-migration qa-visual qa-content repair-auto ind-agri ind-fintech ind-tourism ind-edu ind-health ind-retail ind-logistics ind-realestate sys-memory sys-cost sys-health sys-eval sys-security".split(/\s+/);
+const AGENT_IDS = "browser-core research-core financial-core outreach-core website-core orchestrator-main monitor-news monitor-clients monitor-competitors monitor-opportunities pres-report fin-pricing fin-roi fin-cost res-market res-persona res-seo out-linkedin out-email out-followup mon-tech-news mon-design-trends mon-africa-biz mon-client-mentions mon-google-alerts mon-twitter-x mon-linkedin-signals mon-funding mon-tenders-tz mon-tenders-ke mon-tenders-ug mon-crypto-web3 mon-ai-tools mon-cloudflare mon-github-trends mon-regulatory res-competitor-deep res-customer-interview res-pricing-intel res-content-gap res-local-seo res-industry-report res-talent sales-proposal sales-quote sales-case-study sales-objection sales-pipeline sales-discovery crm-lead-score crm-enrich crm-churn crm-upsell crm-onboarding crm-nps web-landing web-seo-audit web-performance web-accessibility web-copy web-migration qa-visual qa-content repair-auto ind-agri ind-fintech ind-tourism ind-edu ind-health ind-retail ind-logistics ind-realestate sys-memory sys-cost sys-health sys-eval sys-security ops-sop ops-dashboard ops-crm-automation ops-knowledge ops-quotations ops-booking-automation ops-workflow-automation growth-local-seo growth-reputation growth-ecommerce growth-market-research growth-competitor-intel growth-social-analytics".split(/\s+/);
 const CONTINUOUS = [
   ["monitor-news","5,35 * * * *"],
   ["monitor-clients","5 */2 * * *"],
@@ -28,9 +28,7 @@ const CONTINUOUS = [
   ["outreach-core","5 1 * * *"],
   ["website-core","35 1 * * *"],
   ["orchestrator-main","5 2 * * *"],
-  ["pres-pitch","35 2 * * *"],
   ["pres-report","10 3 * * *"],
-  ["pres-social","40 3 * * *"],
   ["fin-pricing","10 4 * * *"],
   ["fin-roi","40 4 * * *"],
   ["fin-cost","15 5 * * *"],
@@ -66,7 +64,25 @@ const CONTINUOUS = [
   ["ind-health","55 21 * * *"],
   ["ind-retail","25 22 * * *"],
   ["ind-logistics","55 22 * * *"],
-  ["ind-realestate","30 23 * * *"]
+  ["ind-realestate","30 23 * * *"],
+  ["financial-core","55 3 * * *"],
+  ["crm-churn","15 8 * * *"],
+  ["crm-upsell","35 9 * * *"],
+  ["crm-onboarding","10 11 * * *"],
+  ["crm-nps","45 12 * * *"],
+  ["ops-sop","25 2 * * *"],
+  ["ops-dashboard","45 3 * * *"],
+  ["ops-crm-automation","25 4 * * *"],
+  ["ops-knowledge","35 5 * * *"],
+  ["ops-quotations","25 8 * * *"],
+  ["ops-booking-automation","05 11 * * *"],
+  ["ops-workflow-automation","20 13 * * *"],
+  ["growth-local-seo","55 14 * * *"],
+  ["growth-reputation","25 16 * * *"],
+  ["growth-ecommerce","05 18 * * *"],
+  ["growth-market-research","05 20 * * *"],
+  ["growth-competitor-intel","05 22 * * *"],
+  ["growth-social-analytics","05 23 * * *"],
 ].map(([agentId,cron])=>({agentId,cron}));
 const QUERIES = {
   "monitor-news":"(\"RFP\" OR tender OR procurement OR \"request for proposal\") (\"AI automation\" OR \"website development\" OR \"digital marketing\")",
@@ -93,9 +109,7 @@ const QUERIES = {
   "outreach-core":"(\"looking for an agency\" OR \"seeking a vendor\" OR RFP) (\"website redesign\" OR \"digital marketing\" OR \"AI automation\")",
   "website-core":"(\"looking for a web designer\" OR \"need help with website\" OR \"request for proposal\") (\"website development\" OR \"website redesign\")",
   "orchestrator-main":"(\"request for proposal\" OR \"looking for an agency\" OR \"seeking a vendor\") (\"website\" OR \"digital marketing\" OR \"business automation\")",
-  "pres-pitch":"(\"request for proposal\" OR \"need help with proposal\" OR \"looking for a provider\") (\"proposal automation\" OR \"document automation\" OR \"quotation automation\")",
   "pres-report":"(\"request for proposal\" OR \"seeking a provider\" OR \"looking for an agency\") (\"business dashboard\" OR \"reporting automation\" OR \"sales dashboard\")",
-  "pres-social":"(\"looking for an agency\" OR \"seeking a vendor\" OR RFP) (\"social media analytics\" OR \"social media performance\" OR \"digital marketing\")",
   "fin-pricing":"(\"request for proposal\" OR \"looking for a research agency\" OR \"seeking a provider\") (\"market research\" OR \"competitor analysis\" OR \"pricing research\")",
   "fin-roi":"(\"request for proposal\" OR \"looking for a consultant\" OR \"need help with\") (\"business process automation\" OR \"digital transformation\" OR \"business dashboard\")",
   "fin-cost":"(\"request for proposal\" OR \"seeking a provider\" OR \"need help with\") (\"business workflow automation\" OR \"business process automation\" OR \"reporting automation\")",
@@ -136,6 +150,25 @@ const QUERIES = {
   "ind-realestate":"(\"request for proposal\" OR \"seeking a vendor\" OR \"looking for an agency\") (\"real estate\" OR property) (\"website development\" OR \"CRM automation\" OR \"digital marketing\")",
 
   "mon-regulatory":"(\"request for proposal\" OR RFP OR \"seeking a provider\") (\"business process documentation\" OR \"employee knowledge assistant\" OR \"SOP assistant\" OR \"document automation\")",
+  "financial-core":"(\"request for proposal\" OR RFP OR \"seeking a provider\" OR \"request a quote\") (\"financial analytics\" OR \"ROI dashboard\" OR \"reporting automation\" OR \"sales performance dashboard\" OR \"invoice automation\")",
+  "crm-churn":"(\"request for proposal\" OR \"seeking a provider\" OR \"looking for an agency\" OR \"request a quote\") (\"customer retention analysis\" OR \"customer feedback analysis\" OR \"reputation management\" OR \"review management\")",
+  "crm-upsell":"(\"request for proposal\" OR \"seeking a provider\" OR \"looking for a vendor\" OR \"request a quote\") (\"CRM automation\" OR \"customer management setup\" OR \"lead qualification\" OR \"ecommerce growth optimization\")",
+  "crm-onboarding":"(\"request for proposal\" OR \"seeking a provider\" OR \"request a quote\") (\"appointment booking automation\" OR \"customer onboarding automation\" OR \"booking automation\" OR \"AI customer support\")",
+  "crm-nps":"(\"request for proposal\" OR \"seeking a provider\" OR \"looking for an agency\" OR \"request a quote\") (\"customer feedback analysis\" OR \"review management\" OR \"reputation management\" OR \"social media performance analytics\")",
+  "ops-sop":"(\"request for proposal\" OR RFP OR \"seeking a provider\" OR \"looking for a consultant\") (\"SOP development\" OR \"business process documentation\" OR \"standard operating procedures\" OR \"process documentation\")",
+  "ops-dashboard":"(\"request for proposal\" OR RFP OR \"seeking a provider\" OR \"request a quote\") (\"business dashboard\" OR \"sales performance dashboard\" OR \"reporting automation\" OR \"business intelligence dashboard\")",
+  "ops-crm-automation":"(\"request for proposal\" OR RFP OR \"seeking a provider\" OR \"looking for a vendor\") (\"CRM automation\" OR \"CRM implementation\" OR \"customer management setup\" OR \"lead qualification\")",
+  "ops-knowledge":"(\"request for proposal\" OR RFP OR \"seeking a provider\" OR \"looking for a consultant\") (\"internal knowledge assistant\" OR \"employee knowledge assistant\" OR \"knowledge base automation\" OR \"SOP assistant\")",
+  "ops-quotations":"(\"request for proposal\" OR RFP OR \"seeking a provider\" OR \"request a quote\") (\"invoice automation\" OR \"quotation automation\" OR \"quotation drafting\" OR \"document proposal automation\")",
+  "ops-booking-automation":"(\"request for proposal\" OR RFP OR \"seeking a provider\" OR \"request a quote\") (\"appointment booking automation\" OR \"booking automation\" OR \"scheduling automation\" OR \"appointment management\")",
+  "ops-workflow-automation":"(\"request for proposal\" OR RFP OR \"seeking a provider\" OR \"looking for an agency\") (\"business workflow automation\" OR \"business process automation\" OR \"workflow automation\" OR \"digital transformation consulting\")",
+  "growth-local-seo":"(\"request for proposal\" OR RFP OR \"looking for an agency\" OR \"request a quote\") (\"local SEO\" OR \"Google Business Profile optimization\" OR \"local search optimization\")",
+  "growth-reputation":"(\"request for proposal\" OR RFP OR \"seeking a provider\" OR \"request a quote\") (\"reputation management\" OR \"review management\" OR \"customer feedback analysis\")",
+  "growth-ecommerce":"(\"request for proposal\" OR RFP OR \"seeking a provider\" OR \"looking for an agency\") (\"ecommerce growth optimization\" OR \"ecommerce website\" OR \"product catalogue\" OR \"conversion optimization\")",
+  "growth-market-research":"(\"request for proposal\" OR RFP OR \"seeking a provider\" OR \"looking for a research agency\") (\"market research\" OR \"consumer research\" OR \"industry research\" OR \"survey analysis\")",
+  "growth-competitor-intel":"(\"request for proposal\" OR RFP OR \"seeking a provider\" OR \"looking for a research agency\") (\"competitor intelligence\" OR \"competitive analysis\" OR \"pricing research\" OR \"market intelligence\")",
+  "growth-social-analytics":"(\"request for proposal\" OR RFP OR \"seeking a provider\" OR \"request a quote\") (\"social media performance analytics\" OR \"social media analytics\" OR \"campaign performance analytics\")",
+
 };
 const REGIONS = [{gl:"US",hl:"en-US"},{gl:"GB",hl:"en-GB"},{gl:"CA",hl:"en-CA"},{gl:"AU",hl:"en-AU"},{gl:"IN",hl:"en-IN"},{gl:"SG",hl:"en-SG"},{gl:"ZA",hl:"en-ZA"},{gl:"NG",hl:"en-NG"},{gl:"KE",hl:"en-KE"},{gl:"TZ",hl:"en-TZ"},{gl:"AE",hl:"en-AE"},{gl:"DE",hl:"de-DE"},{gl:"FR",hl:"fr-FR"},{gl:"JP",hl:"ja-JP"},{gl:"BR",hl:"pt-BR"},{gl:"MX",hl:"es-MX"}];
 const nowIso = () => new Date().toISOString();
