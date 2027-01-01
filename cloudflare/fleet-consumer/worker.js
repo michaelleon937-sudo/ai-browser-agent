@@ -312,7 +312,7 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   const tedBody={query:"notice-type IN (cn-standard) AND classification-cpv IN (72413000 79310000 79340000 79341000 79342000 79413000)",fields:["publication-number","notice-title","buyer-name","buyer-country","publication-date","classification-cpv","deadline-receipt-tender-date-lot","estimated-value-glo","links"],limit:25,scope:"ACTIVE",checkQuerySyntax:false,paginationMode:"PAGE_NUMBER",page:1,onlyLatestVersions:true};
   const useTed=["monitor-opportunities","monitor-news","mon-tech-news"].includes(agentId);
   const providers=[...(useWorldBank?[{name:"The World Bank: Procurement Notices API",url:wbUrl,kind:"worldbank",timeout:12000}]:[]),...(useTed?[{name:"TED Search API",url:"https://api.ted.europa.eu/v3/notices/search",method:"POST",body:tedBody,kind:"ted",timeout:15000}]:[]),{name:"GDELT Global News API",url:gdeltUrl,kind:"json",timeout:20000},{name:"DuckDuckGo HTML Search",url:ddgUrl,kind:"html",timeout:15000},{name:"Bing Search RSS",url:bingUrl,kind:"rss",timeout:10000},{name:"Hacker News Algolia",url:hnUrl,kind:"hn",timeout:10000},{name:"GitHub Issues Search",url:githubUrl,kind:"github",timeout:10000},{name:"Google News RSS",url:googleUrl,kind:"rss",timeout:10000}];
-  let items=[],provider="",providerErrors=[],hadSuccessfulResponse=false,providerItemCount=0;
+  let items=[],provider="",providerErrors=[],hadSuccessfulResponse=false,providerItemCount=0,providerAudit=[];
   for(const candidate of providers){
     try{
       const headers={"user-agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36","accept":candidate.kind==="ted"||candidate.kind==="json"||candidate.kind==="worldbank"||candidate.kind==="hn"||candidate.kind==="github"?"application/json":candidate.kind==="html"?"text/html,application/xhtml+xml":"application/rss+xml, application/xml, text/xml"};
@@ -339,6 +339,7 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
       else parsed=parseRss(await response.text()).map(item=>({...item,source:candidate.name}));
       if(candidate.kind==="ted"||candidate.kind==="worldbank") parsed=parsed.filter(isFreshProcurement);
       providerItemCount+=parsed.length;
+      providerAudit.push(...parsed.slice(0,10).map(item=>({title:item.title,url:item.url,source:candidate.name,publishedAt:item.publishedAt||null,score:relevance(item),serviceFit:serviceFitLabels(item)})));
       const qualified=parsed.filter(item=>relevance(item)>=4);
       if(qualified.length){items=qualified;provider=candidate.name;break;}
       providerErrors.push(candidate.name+(parsed.length?"_no_qualified_buyer_intent":"_empty"));
@@ -346,14 +347,14 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   }
   if(!provider){
     if(hadSuccessfulResponse){
-      const result={agentId,state:"completed",outcome:"no_qualified_results",provider:null,region:region.gl,query:q,itemsRead:providerItemCount,opportunitiesSaved:0,draftsCreated:0,miracleLayersPerOpportunity:0,candidateAudit:[],filteredOutCount:providerItemCount,providerErrors,scheduledAt,completedAt:nowIso(),outboundStatus:"NOT_SENT"};
+      const result={agentId,state:"completed",outcome:"no_qualified_results",provider:null,region:region.gl,query:q,itemsRead:providerItemCount,opportunitiesSaved:0,draftsCreated:0,miracleLayersPerOpportunity:0,candidateAudit:providerAudit.slice(0,40),filteredOutCount:providerItemCount,providerErrors,scheduledAt,completedAt:nowIso(),outboundStatus:"NOT_SENT"};
       await markAgent(env,agentId,"completed",result);
       return result;
     }
     throw new Error("all_search_providers_failed:"+providerErrors.join("|"));
   }
   if(provider==="Bing Search RSS")items=items.map(item=>({...item,source:item.source==="Google News"?"Bing News":item.source}));
-  const candidateAudit=items.slice(0,12).map(item=>({title:item.title,source:item.source,score:relevance(item),serviceFit:serviceFitLabels(item)}));
+  const candidateAudit=providerAudit.slice(0,40);
   let saved=0,drafts=0;
   for(const item of items) {
     const score=relevance(item);

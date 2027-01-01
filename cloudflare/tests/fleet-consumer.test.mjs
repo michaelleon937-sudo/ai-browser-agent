@@ -27,3 +27,5 @@ test("retired Creative Studio agents are not reactivated for prospecting",()=>{c
 test("CRM lifecycle and visual QA agents are not falsely marked as public discovery",()=>{const start=source.indexOf("const QUERIES = {");const end=source.indexOf("\n};",start);const block=source.slice(start,end);for(const id of ["crm-churn","crm-upsell","crm-onboarding","crm-nps","qa-visual"])assert.ok(!block.includes(id));});
 
 test("Hacker News and GitHub fallback adapters parse public JSON and use recent dates",()=>{assert.ok(source.includes('candidate.kind==="hn"'));assert.ok(source.includes('candidate.kind==="github"'));assert.ok(source.includes("created_at_i%3E"));assert.ok(source.includes("is:issue is:open updated:>="));assert.ok(source.includes("providerQuery=q.replace"));});
+
+test("provider candidate evidence is retained for rejected and accepted results",()=>{assert.ok(source.includes("providerAudit.push"));assert.ok(source.includes("candidateAudit:providerAudit.slice(0,40)"));assert.ok(source.includes("const candidateAudit=providerAudit.slice(0,40);"));assert.ok(source.includes("publishedAt:item.publishedAt||null"));});
