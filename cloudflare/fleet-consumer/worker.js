@@ -4,23 +4,24 @@ const CONTINUOUS = [
 ].map(([agentId,cron])=>({agentId,cron}));
 const QUERIES = {
   "monitor-news":"(\"RFP\" OR tender OR procurement OR \"request for proposal\") (\"AI automation\" OR \"website development\" OR \"digital marketing\")",
-  "monitor-competitors":"(\"digital agency RFP\" OR \"website redesign agency\" OR \"SEO services tender\") (company OR enterprise OR procurement)",
+  "monitor-clients":"(\"looking for an agency\" OR \"seeking a vendor\" OR \"need help with\") (\"website redesign\" OR \"CRM automation\" OR \"digital marketing\")",
+  "monitor-competitors":"(\"looking for an agency\" OR \"seeking a vendor\" OR \"request for proposal\") (\"website redesign\" OR \"SEO services\" OR \"digital marketing\")",
   "monitor-opportunities":"(RFP OR tender OR procurement OR \"request for proposal\") (\"website development\" OR \"digital marketing\" OR \"AI automation\" OR CRM)",
-  "mon-tech-news":"(\"RFP\" OR \"request for proposal\" OR \"seeking vendor\") (\"enterprise AI\" OR \"business automation\" OR \"customer support AI\")",
-  "mon-design-trends":"(\"website redesign\" OR \"new website\") (agency OR RFP OR vendor OR \"looking for\")",
+  "mon-tech-news":"(\"request for proposal\" OR RFP OR \"seeking a vendor\" OR \"looking for an agency\") (\"enterprise AI\" OR \"business automation\" OR \"customer support AI\")",
+  "mon-design-trends":"(\"looking for an agency\" OR \"need help with website\" OR \"request a quote\") (\"website redesign\" OR \"web design\")",
   "mon-africa-biz":"(\"digital transformation tender\" OR \"ICT services RFP\" OR \"ecommerce development\") Africa",
-  "mon-client-mentions":"(\"looking for\" OR seeking OR hiring) (\"website relaunch\" OR \"digital marketing agency\" OR \"ecommerce development\")",
-  "mon-google-alerts":"(\"looking for\" OR seeking OR hiring OR \"need a\") (\"web design\" OR \"website redesign\" OR \"CRM automation\" OR \"AI chatbot\")",
-  "mon-twitter-x":"site:x.com (\"looking for\" OR seeking OR hiring) (\"web development\" OR \"marketing agency\" OR automation)",
-  "mon-linkedin-signals":"site:linkedin.com/posts (\"hiring\" OR seeking OR \"looking for\") (\"digital marketing\" OR \"website development\" OR CRM)",
-  "mon-funding":"(\"startup funding\" OR \"Series A\" OR \"growth capital\") (website OR ecommerce OR CRM OR automation) expansion",
+  "mon-client-mentions":"(\"looking for an agency\" OR \"seeking a vendor\" OR \"need help with\") (\"website relaunch\" OR \"digital marketing\" OR \"ecommerce development\")",
+  "mon-google-alerts":"(\"looking for an agency\" OR \"need an agency\" OR \"request a quote\" OR RFP) (\"web design\" OR \"website redesign\" OR \"CRM automation\" OR \"AI chatbot\")",
+  "mon-twitter-x":"site:x.com (\"looking for an agency\" OR \"seeking a vendor\" OR \"need help with\" OR RFP) (\"web development\" OR \"marketing agency\" OR automation)",
+  "mon-linkedin-signals":"site:linkedin.com/posts (\"looking for an agency\" OR \"seeking a vendor\" OR \"request for proposal\") (\"digital marketing\" OR \"website development\" OR CRM)",
+  "mon-funding":"(\"startup funding\" OR \"Series A\" OR \"growth capital\") (\"looking for an agency\" OR \"seeking a vendor\" OR \"request for proposal\") (website OR ecommerce OR CRM OR automation)",
   "mon-tenders-tz":"site:go.tz (tender OR RFP OR procurement) (\"ICT services\" OR \"website development\" OR \"software development\")",
   "mon-tenders-ke":"site:go.ke (tender OR RFP OR procurement) (\"ICT services\" OR \"website development\" OR \"software development\")",
   "mon-tenders-ug":"site:go.ug (tender OR RFP OR procurement) (\"ICT services\" OR \"website development\" OR \"software development\")",
-  "mon-crypto-web3":"(\"web3\" OR blockchain) (\"seeking agency\" OR \"marketing partner\" OR \"website development\" OR RFP)",
-  "mon-ai-tools":"(\"AI customer support\" OR \"AI chatbot\" OR \"workflow automation\") (business OR company) (adoption OR hiring OR procurement OR seeking)",
-  "mon-cloudflare":"(\"Cloudflare partner\" OR \"Cloudflare consultant\" OR \"Workers developer\") (RFP OR contract OR seeking OR hiring)",
-  "mon-github-trends":"(\"seeking development partner\" OR \"hiring software agency\" OR \"open source sponsorship\") (startup OR company OR business)",
+  "mon-crypto-web3":"(\"web3\" OR blockchain) (\"seeking an agency\" OR \"looking for a vendor\" OR RFP) (\"website development\" OR \"digital marketing\" OR automation)",
+  "mon-ai-tools":"(\"AI customer support\" OR \"AI chatbot\" OR \"workflow automation\") (\"looking for a vendor\" OR \"seeking a provider\" OR procurement OR RFP)",
+  "mon-cloudflare":"(\"Cloudflare partner\" OR \"Cloudflare consultant\" OR \"Workers developer\") (\"looking for a consultant\" OR \"seeking a vendor\" OR RFP OR tender)",
+  "mon-github-trends":"(\"seeking a software vendor\" OR \"looking for an agency\" OR RFP) (startup OR company OR business) (\"software development\" OR \"web application\")",
 };
 const REGIONS = [{gl:"US",hl:"en-US"},{gl:"GB",hl:"en-GB"},{gl:"CA",hl:"en-CA"},{gl:"AU",hl:"en-AU"},{gl:"IN",hl:"en-IN"},{gl:"SG",hl:"en-SG"},{gl:"ZA",hl:"en-ZA"},{gl:"NG",hl:"en-NG"},{gl:"KE",hl:"en-KE"},{gl:"TZ",hl:"en-TZ"},{gl:"AE",hl:"en-AE"},{gl:"DE",hl:"de-DE"},{gl:"FR",hl:"fr-FR"},{gl:"JP",hl:"ja-JP"},{gl:"BR",hl:"pt-BR"},{gl:"MX",hl:"es-MX"}];
 const nowIso = () => new Date().toISOString();
@@ -90,13 +91,16 @@ function relevance(item) {
     {label:"Digital marketing and SEO",terms:["digital marketing","seo services","search engine optimization","marketing agency","lead generation"]},
     {label:"AI and workflow automation",terms:["ai automation","workflow automation","ai chatbot","chatbot","customer support automation","artificial intelligence"]},
     {label:"CRM and customer operations",terms:["crm implementation","customer relationship management","customer support platform"]},
+    {label:"Market and competitor intelligence",terms:["market research","market analysis","competitor analysis","competitive intelligence","market intelligence","customer research","consumer research","customer feedback analysis","reputation management","review management"]},
     {label:"Software and digital transformation",terms:["software development","digital transformation","business software","web application"]}
   ];
   const serviceFit=groups.filter(g=>g.terms.some(term=>text.includes(term))).map(g=>g.label);
-  const intentTerms=["request for proposal","request for quotation","request for bids","invitation to tender","invitation to bid","rfp","tender","procurement","seeking","seeking a provider","looking for","looking to hire","needs a","need a","hiring","soliciting bids","vendor wanted"];
+  const intentTerms=["request for proposal","request for quotation","request for bids","invitation to tender","invitation to bid","rfp","tender","procurement","soliciting bids","requesting proposals","request a quote","looking for an agency","looking for a vendor","looking for a provider","looking for a consultant","looking for a web designer","looking for a developer","looking for help with","seeking an agency","seeking a vendor","seeking a provider","seeking a consultant","need an agency","need a vendor","need a provider","need help with","vendor wanted","agency wanted"];
   const businessTerms=["expansion","funding","launch","new market","hiring","growth","partnership","new product"];
   const intentSignals=intentTerms.filter(term=>text.includes(term));
   const businessSignals=businessTerms.filter(term=>text.includes(term));
+  const disqualifiers=["job opening","job opportunity","job opportunities","job vacancy","vacancies","career","careers","internship","intern","salary","apply now","resume","we are hiring","hiring for","recruiting","recruitment","job link","sponsor deal","sponsorship","sponsor opportunity"];
+  if(disqualifiers.some(term=>text.includes(term)))return 0;
   if(!serviceFit.length||!intentSignals.length)return 0;
   return Math.min(10,serviceFit.length*2+Math.min(2,intentSignals.length)*2+Math.min(2,businessSignals.length));
 }
@@ -141,6 +145,7 @@ function serviceFitLabels(item) {
     {label:"Digital marketing and SEO",terms:["digital marketing","seo services","search engine optimization","marketing agency","lead generation"]},
     {label:"AI and workflow automation",terms:["ai automation","workflow automation","ai chatbot","chatbot","customer support automation","artificial intelligence"]},
     {label:"CRM and customer operations",terms:["crm implementation","customer relationship management","customer support platform"]},
+    {label:"Market and competitor intelligence",terms:["market research","market analysis","competitor analysis","competitive intelligence","market intelligence","customer research","consumer research","customer feedback analysis","reputation management","review management"]},
     {label:"Software and digital transformation",terms:["software development","digital transformation","business software","web application"]}
   ];
   return groups.filter(g=>g.terms.some(term=>text.includes(term))).map(g=>g.label);
@@ -174,9 +179,9 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   const wbCountries={"mon-tenders-tz":"Tanzania","mon-tenders-ke":"Kenya","mon-tenders-ug":"Uganda"};
   if(wbCountries[agentId])wbParams.set("project_ctry_name",wbCountries[agentId]);
   const wbUrl="https://search.worldbank.org/api/v2/procnotices?"+wbParams.toString();
-  const useWorldBank=["monitor-opportunities","monitor-news","mon-tech-news","mon-funding","mon-tenders-tz","mon-tenders-ke","mon-tenders-ug"].includes(agentId);
+  const useWorldBank=["monitor-opportunities","monitor-news","mon-tech-news","mon-tenders-tz","mon-tenders-ke","mon-tenders-ug"].includes(agentId);
   const tedBody={query:"notice-type IN (cn-standard) AND classification-cpv IN (72000000 72200000 72400000 72413000 79310000 79340000 79341000 79342000 79413000 79416000 79933000)",fields:["publication-number","notice-title","buyer-name","buyer-country","publication-date","classification-cpv","deadline-receipt-tender-date-lot","estimated-value-glo","links"],limit:25,scope:"ACTIVE",checkQuerySyntax:false,paginationMode:"PAGE_NUMBER",page:1,onlyLatestVersions:true};
-  const useTed=["monitor-opportunities","monitor-news","mon-tech-news","mon-funding"].includes(agentId);
+  const useTed=["monitor-opportunities","monitor-news","mon-tech-news"].includes(agentId);
   const providers=[...(useWorldBank?[{name:"The World Bank: Procurement Notices API",url:wbUrl,kind:"worldbank",timeout:12000}]:[]),...(useTed?[{name:"TED Search API",url:"https://api.ted.europa.eu/v3/notices/search",method:"POST",body:tedBody,kind:"ted",timeout:15000}]:[]),{name:"GDELT Global News API",url:gdeltUrl,kind:"json",timeout:20000},{name:"DuckDuckGo HTML Search",url:ddgUrl,kind:"html",timeout:15000},{name:"Bing Search RSS",url:bingUrl,kind:"rss",timeout:10000},{name:"Google News RSS",url:googleUrl,kind:"rss",timeout:10000}];
   let items=[],provider="",providerErrors=[];
   for(const candidate of providers){
@@ -191,12 +196,12 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
         const data=await response.json();
         const rawRows=data.procnotices||data.procNotices||data.rows||data.results||data.notices||[];
         const rows=Array.isArray(rawRows)?rawRows:Object.values(rawRows);
-        parsed=rows.map(n=>{const id=String(n.id||n.notice_id||n.noticeId||"");const title=safeText(n.notice_title||n.title||n.description||"",1200);const type=String(n.notice_type||n.noticeType||"");const status=String(n.notice_status||n.status||"");const deadline=String(n.submission_date||n.submissionDate||n.deadline_date||"");const country=String(n.project_ctry_name||n.country||"");const project=String(n.project_name||n.projectName||"");const buyer=String(n.buyer_name||n.borrower_name||n.agency_name||"");const method=String(n.procurement_method||n.procurement_method_code||"");const url=String(n.notice_url||n.url||"https://projects.worldbank.org/en/projects-operations/procurement-detail/"+encodeURIComponent(id));const state=(type+" "+status).toLowerCase();const due=Date.parse(deadline);if(/contract award|award notice|cancelled|canceled|closed|expired/.test(state)||(Number.isFinite(due)&&due<Date.now()))return null;const serviceSummary="IT services ICT services information technology software development digital transformation website development procurement tender";return {title,url,publishedAt:String(n.publication_date||n.noticedate||""),summary:safeText("The World Bank: Procurement Notices; buyer "+buyer+"; project "+project+"; country "+country+"; notice type "+type+"; deadline "+deadline+"; method "+method+"; "+serviceSummary,1800),source:"The World Bank: Procurement Notices API"};}).filter(x=>x&&x.title&&x.url.startsWith("https://"));
+        parsed=rows.map(n=>{const id=String(n.id||n.notice_id||n.noticeId||"");const title=safeText(n.notice_title||n.title||n.description||"",1200);const type=String(n.notice_type||n.noticeType||"");const status=String(n.notice_status||n.status||"");const deadline=String(n.submission_date||n.submissionDate||n.deadline_date||"");const country=String(n.project_ctry_name||n.country||"");const project=String(n.project_name||n.projectName||"");const buyer=String(n.buyer_name||n.borrower_name||n.agency_name||"");const method=String(n.procurement_method||n.procurement_method_code||"");const url=String(n.notice_url||n.url||"https://projects.worldbank.org/en/projects-operations/procurement-detail/"+encodeURIComponent(id));const state=(type+" "+status).toLowerCase();const due=Date.parse(deadline);if(/contract award|award notice|cancelled|canceled|closed|expired/.test(state)||(Number.isFinite(due)&&due<Date.now()))return null;return {title,url,publishedAt:String(n.publication_date||n.noticedate||""),summary:safeText("Public procurement notice; buyer "+buyer+"; project "+project+"; country "+country+"; notice type "+type+"; deadline "+deadline+"; method "+method,1800),source:"The World Bank: Procurement Notices API"};}).filter(x=>x&&x.title&&x.url.startsWith("https://"));
       }
       else if(candidate.kind==="ted"){
         const data=await response.json();
         const textValue=v=>{if(typeof v==="string")return v;if(Array.isArray(v))return v.map(textValue).filter(Boolean).join(" ");if(v&&typeof v==="object")return textValue(v.eng||v.en||v.ENG||v.value||Object.values(v)[0]);return "";};
-        parsed=(data.notices||[]).map(n=>{const pub=textValue(n["publication-number"]);const title=textValue(n["notice-title"]);const buyer=textValue(n["buyer-name"]);const country=textValue(n["buyer-country"]);const cpv=textValue(n["classification-cpv"]);const deadline=textValue(n["deadline-receipt-tender-date-lot"]);const value=textValue(n["estimated-value-glo"]);const links=n.links||{};const url=textValue(links.html)||textValue(links["html-download"])||"https://ted.europa.eu/en/notice/"+encodeURIComponent(pub)+"/html";const serviceSummary="IT services software development internet services website development digital marketing advertising marketing services procurement tender";return {title:safeText(title,1200),url,publishedAt:textValue(n["publication-date"]),summary:safeText("Buyer "+buyer+"; country "+country+"; CPV "+cpv+"; deadline "+deadline+"; estimated value "+value+"; "+serviceSummary,1800),source:"TED Search API"};}).filter(x=>x.title&&x.url.startsWith("https://"));
+        parsed=(data.notices||[]).map(n=>{const pub=textValue(n["publication-number"]);const title=textValue(n["notice-title"]);const buyer=textValue(n["buyer-name"]);const country=textValue(n["buyer-country"]);const cpv=textValue(n["classification-cpv"]);const deadline=textValue(n["deadline-receipt-tender-date-lot"]);const value=textValue(n["estimated-value-glo"]);const links=n.links||{};const url=textValue(links.html)||textValue(links["html-download"])||"https://ted.europa.eu/en/notice/"+encodeURIComponent(pub)+"/html";return {title:safeText(title,1200),url,publishedAt:textValue(n["publication-date"]),summary:safeText("Active public procurement notice; buyer "+buyer+"; country "+country+"; CPV "+cpv+"; deadline "+deadline+"; estimated value "+value,1800),source:"TED Search API"};}).filter(x=>x.title&&x.url.startsWith("https://"));
       }
       else if(candidate.kind==="html")parsed=parseDuckDuckGo(await response.text());
       else parsed=parseRss(await response.text()).map(item=>({...item,source:candidate.name}));
