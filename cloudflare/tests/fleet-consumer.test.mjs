@@ -112,3 +112,9 @@ test("live Lithuania marketing strategy tender matches Growth without any media-
   assert.ok(relevance(item)>=4);
   assert.ok(!serviceFitLabels(item).some(label=>/video|graphics|creative studio/i.test(label)));
 });
+
+test("fresh Lithuanian technology marketing strategy tender is recognized as Growth work",()=>{
+  const item={title:"Lithuania – Advertising and marketing services – Rinkodaros ir informacinės kampanijos strategijos išvystymo bei technologijų rinkodaros komunikacijos veiksmai",summary:"Active public procurement notice; buyer Lithuanian Agrarian and Forest Sciences Centre; deadline 2027-01-14+01:00; estimated value EUR 94,500"};
+  assert.ok(serviceFitLabels(item).includes("Digital marketing and SEO"));
+  assert.ok(relevance(item)>=4);
+});
