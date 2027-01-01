@@ -49,14 +49,31 @@ test("transient provider HTTP statuses are retried but permanent errors are not"
 test("provider fetch retries 429 and 503 with bounded backoff before succeeding",async()=>{
   const statuses=[429,503,200],waits=[];let calls=0;
   const response=await fetchProviderWithRetry({url:"https://provider.invalid/search",kind:"json",timeout:1000},async()=>{
-    const status=statuses[calls++];return {ok:status===200,status,headers:{get:()=>null}};
+    const status=statuses[calls++];return {ok:status===200,status,headers:{get:()=>null},clone:()=>({json:async()=>({})})};
   },async ms=>waits.push(ms));
   assert.equal(response.status,200);assert.equal(calls,3);assert.deepEqual(waits,[350,1000]);
 });
 test("provider fetch honours a bounded Retry-After header",async()=>{
   const waits=[];let calls=0;
   const response=await fetchProviderWithRetry({url:"https://provider.invalid/search",kind:"json",timeout:1000},async()=>{
-    calls++;return calls===1?{ok:false,status:429,headers:{get:()=>"8"}}:{ok:true,status:200,headers:{get:()=>null}};
+    calls++;return calls===1?{ok:false,status:429,headers:{get:()=>"8"}}:{ok:true,status:200,headers:{get:()=>null},clone:()=>({json:async()=>({})})};
   },async ms=>waits.push(ms));
   assert.equal(response.status,200);assert.equal(calls,2);assert.deepEqual(waits,[2500]);
+});
+
+test("provider fetch retries malformed JSON responses from HTTP-200 endpoints",async()=>{
+  const waits=[];let calls=0;
+  const response=await fetchProviderWithRetry({url:"https://provider.invalid/search",kind:"json",timeout:1000},async()=>{
+    calls++;
+    return calls===1?{ok:true,status:200,headers:{get:()=>null},clone:()=>({json:async()=>{throw new Error("rate limit text")}})}:{ok:true,status:200,headers:{get:()=>null},clone:()=>({json:async()=>({articles:[]})})};
+  },async ms=>waits.push(ms));
+  assert.equal(response.status,200);assert.equal(calls,2);assert.deepEqual(waits,[350]);
+});
+test("TED procurement query is constrained to the rolling 90-day publication window",()=>{
+  const source=readFileSync(new URL("../fleet-consumer/worker.js",import.meta.url),"utf8");
+  assert.match(source,/publication-date>="\+tedSince/);
+});
+test("World Bank procurement source is not narrowed to a single generic free-text term",()=>{
+  const source=readFileSync(new URL("../fleet-consumer/worker.js",import.meta.url),"utf8");
+  assert.match(source,/new URLSearchParams\(\{format:"json",rows:"50",os:"0",srt:"noticedate desc,id asc"\}\)/);
 });

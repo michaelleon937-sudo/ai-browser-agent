@@ -326,10 +326,23 @@ export async function fetchProviderWithRetry(candidate, fetchImpl = fetch, wait 
       const headers = {"user-agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36","accept":candidate.kind==="ted"||candidate.kind==="json"||candidate.kind==="worldbank"||candidate.kind==="hn"||candidate.kind==="github"?"application/json":candidate.kind==="html"?"text/html,application/xhtml+xml":"application/rss+xml, application/xml, text/xml"};
       if (candidate.method === "POST") headers["content-type"] = "application/json";
       const response = await fetchImpl(candidate.url, {method:candidate.method||"GET",headers,body:candidate.body?JSON.stringify(candidate.body):undefined,signal:AbortSignal.timeout(candidate.timeout)});
-      if (response.ok || !isRetryableProviderStatus(response.status) || attempt === 3) return response;
-      const retryAfter = Number(response.headers?.get?.("retry-after"));
-      const delay = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(2500, retryAfter * 1000) : (attempt === 1 ? 350 : 1000);
-      await wait(delay);
+      if (!response.ok) {
+        if (!isRetryableProviderStatus(response.status) || attempt === 3) return response;
+        const retryAfter = Number(response.headers?.get?.("retry-after"));
+        const delay = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(2500, retryAfter * 1000) : (attempt === 1 ? 350 : 1000);
+        await wait(delay);
+        continue;
+      }
+      if (["json","worldbank","ted","hn","github"].includes(candidate.kind)) {
+        try { await response.clone().json(); }
+        catch (error) {
+          lastError = error;
+          if (attempt === 3) throw new Error("provider_invalid_json_response: " + String(error?.message || error));
+          await wait(attempt === 1 ? 350 : 1000);
+          continue;
+        }
+      }
+      return response;
     } catch (error) {
       lastError = error;
       if (attempt === 3) throw error;
@@ -367,12 +380,13 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   const hnUrl="https://hn.algolia.com/api/v1/search_by_date?query="+encodeURIComponent(hnQuery)+"&tags=story&hitsPerPage=10&numericFilters=created_at_i%3E"+hnSince;
   const githubQuery=hnQuery+" is:issue is:open created:>="+since;
   const githubUrl="https://api.github.com/search/issues?q="+encodeURIComponent(githubQuery)+"&per_page=10&sort=created&order=desc";
-  const wbParams=new URLSearchParams({format:"json",rows:"50",os:"0",srt:"noticedate desc,id asc",qterm:agentId.startsWith("mon-tenders-")?"ICT services":agentId==="mon-funding"?"digital transformation":"software development"});
+  const wbParams=new URLSearchParams({format:"json",rows:"50",os:"0",srt:"noticedate desc,id asc"});
   const wbCountries={"mon-tenders-tz":"Tanzania","mon-tenders-ke":"Kenya","mon-tenders-ug":"Uganda"};
   if(wbCountries[agentId])wbParams.set("project_ctry_name",wbCountries[agentId]);
   const wbUrl="https://search.worldbank.org/api/v2/procnotices?"+wbParams.toString();
   const useWorldBank=["monitor-opportunities","monitor-news","mon-tech-news","mon-tenders-tz","mon-tenders-ke","mon-tenders-ug"].includes(agentId);
-  const tedBody={query:"notice-type IN (cn-standard) AND classification-cpv IN (72413000 79310000 79340000 79341000 79342000 79413000)",fields:["publication-number","notice-title","buyer-name","buyer-country","publication-date","classification-cpv","deadline-receipt-tender-date-lot","estimated-value-glo","links"],limit:25,scope:"ACTIVE",checkQuerySyntax:false,paginationMode:"PAGE_NUMBER",page:1,onlyLatestVersions:true};
+  const tedSince=new Date(Date.now()-90*86400000).toISOString().slice(0,10).replace(/-/g,"");
+  const tedBody={query:"notice-type IN (cn-standard) AND classification-cpv IN (72413000 79310000 79340000 79341000 79342000 79413000) AND publication-date>="+tedSince,fields:["publication-number","notice-title","buyer-name","buyer-country","publication-date","classification-cpv","deadline-receipt-tender-date-lot","estimated-value-glo","links"],limit:25,scope:"ACTIVE",checkQuerySyntax:false,paginationMode:"PAGE_NUMBER",page:1,onlyLatestVersions:true};
   const useTed=["monitor-opportunities","monitor-news","mon-tech-news"].includes(agentId);
   const providers=[...(useWorldBank?[{name:"The World Bank: Procurement Notices API",url:wbUrl,kind:"worldbank",timeout:12000}]:[]),...(useTed?[{name:"TED Search API",url:"https://api.ted.europa.eu/v3/notices/search",method:"POST",body:tedBody,kind:"ted",timeout:15000}]:[]),{name:"GDELT Global News API",url:gdeltUrl,kind:"json",timeout:20000},{name:"DuckDuckGo HTML Search",url:ddgUrl,kind:"html",timeout:15000},{name:"Bing Search RSS",url:bingUrl,kind:"rss",timeout:10000},{name:"Hacker News Algolia",url:hnUrl,kind:"hn",timeout:10000},{name:"GitHub Issues Search",url:githubUrl,kind:"github",timeout:10000},{name:"Google News RSS",url:googleUrl,kind:"rss",timeout:10000}];
   let items=[],provider="",providerErrors=[],hadSuccessfulResponse=false,providerItemCount=0,providerAudit=[];
