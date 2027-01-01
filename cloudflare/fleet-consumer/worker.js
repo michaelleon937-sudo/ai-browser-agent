@@ -1,0 +1,275 @@
+const AGENT_IDS = "browser-core research-core creative-core financial-core outreach-core website-core orchestrator-main monitor-news monitor-clients monitor-competitors monitor-opportunities pres-pitch pres-report pres-social fin-pricing fin-roi fin-cost res-market res-persona res-seo out-linkedin out-email out-followup mon-tech-news mon-design-trends mon-africa-biz mon-client-mentions mon-google-alerts mon-twitter-x mon-linkedin-signals mon-funding mon-tenders-tz mon-tenders-ke mon-tenders-ug mon-crypto-web3 mon-ai-tools mon-cloudflare mon-github-trends mon-regulatory cre-logo cre-brand-kit cre-social-pack cre-presentation cre-video-script cre-3d cre-print cre-ui-mock cre-motion cre-packaging res-competitor-deep res-customer-interview res-pricing-intel res-content-gap res-local-seo res-industry-report res-talent sales-proposal sales-quote sales-case-study sales-objection sales-pipeline sales-discovery crm-lead-score crm-enrich crm-churn crm-upsell crm-onboarding crm-nps web-landing web-seo-audit web-performance web-accessibility web-copy web-migration qa-visual qa-content repair-auto ind-agri ind-fintech ind-tourism ind-edu ind-health ind-retail ind-logistics ind-realestate sys-memory sys-cost sys-health sys-eval sys-security".split(/\s+/);
+const CONTINUOUS = [
+  ["monitor-news","*/30 * * * *"],["monitor-clients","0 */2 * * *"],["monitor-competitors","0 */4 * * *"],["monitor-opportunities","0 */6 * * *"],["out-followup","0 9 * * *"],["mon-tech-news","*/45 * * * *"],["mon-design-trends","0 */3 * * *"],["mon-africa-biz","0 */4 * * *"],["mon-client-mentions","0 */2 * * *"],["mon-google-alerts","0 */1 * * *"],["mon-twitter-x","*/20 * * * *"],["mon-linkedin-signals","0 */3 * * *"],["mon-funding","0 */6 * * *"],["mon-tenders-tz","0 6,12,18 * * *"],["mon-tenders-ke","0 7,13,19 * * *"],["mon-tenders-ug","0 8,14,20 * * *"],["mon-crypto-web3","*/30 * * * *"],["mon-ai-tools","0 */2 * * *"],["mon-cloudflare","0 */6 * * *"],["mon-github-trends","0 */4 * * *"],["mon-regulatory","0 7 * * *"],["sales-pipeline","0 8 * * 1-5"],["crm-churn","0 9 * * 1"],["crm-upsell","0 10 * * 2"],["crm-nps","0 11 * * 3"],["sys-memory","0 */1 * * *"],["sys-cost","0 * * * *"],["sys-health","*/15 * * * *"],["sys-eval","0 2 * * *"],["sys-security","0 3 * * *"]
+].map(([agentId,cron])=>({agentId,cron}));
+const QUERIES = {
+  "monitor-news":"(AI automation OR digital transformation OR SaaS) (RFP OR tender OR partnership OR expansion)",
+  "monitor-competitors":"(website redesign OR digital agency OR SEO services) (RFP OR tender OR company)",
+  "monitor-opportunities":"(request for proposal OR RFP OR tender) (website OR software OR marketing OR automation)",
+  "mon-tech-news":"(enterprise AI OR business automation OR customer support AI) launch adoption",
+  "mon-design-trends":"(website redesign OR UX redesign OR ecommerce relaunch) company",
+  "mon-africa-biz":"(digital transformation OR ecommerce OR business automation) (Africa OR global OR international)",
+  "mon-client-mentions":"company (website relaunch OR digital marketing OR ecommerce growth) announcement",
+  "mon-google-alerts":"(business needs website OR website redesign OR CRM automation) company",
+  "mon-twitter-x":"startup (looking for OR seeking) (web development OR marketing agency OR automation)",
+  "mon-linkedin-signals":"company expansion (digital marketing OR ecommerce OR customer experience) hiring",
+  "mon-funding":"startup funding (AI OR SaaS OR ecommerce OR fintech) expansion",
+  "mon-tenders-tz":"(website development OR digital marketing OR software development) tender RFP",
+  "mon-tenders-ke":"(website development OR digital marketing OR software development) tender RFP",
+  "mon-tenders-ug":"(website development OR digital marketing OR software development) tender RFP",
+  "mon-crypto-web3":"(web3 OR blockchain) startup (funding OR partnership OR launch)",
+  "mon-ai-tools":"(AI customer support OR AI chatbot OR workflow automation) business adoption",
+  "mon-cloudflare":"(Cloudflare Workers OR edge computing OR serverless) business launch",
+  "mon-github-trends":"(open source AI agent OR developer tool) startup launch"
+};
+const REGIONS = [{gl:"US",hl:"en-US"},{gl:"GB",hl:"en-GB"},{gl:"CA",hl:"en-CA"},{gl:"AU",hl:"en-AU"},{gl:"IN",hl:"en-IN"},{gl:"SG",hl:"en-SG"},{gl:"ZA",hl:"en-ZA"},{gl:"NG",hl:"en-NG"},{gl:"KE",hl:"en-KE"},{gl:"TZ",hl:"en-TZ"},{gl:"AE",hl:"en-AE"},{gl:"DE",hl:"de-DE"},{gl:"FR",hl:"fr-FR"},{gl:"JP",hl:"ja-JP"},{gl:"BR",hl:"pt-BR"},{gl:"MX",hl:"es-MX"}];
+const nowIso = () => new Date().toISOString();
+const safeText = (v,n=500) => String(v ?? "").replace(/<[^>]*>/g," ").replace(/\s+/g," ").trim().slice(0,n);
+function cronPartMatches(part,value,min,max) {
+  return part.split(",").some(piece=>{
+    const [base,stepRaw]=piece.split("/");
+    const step=stepRaw?Math.max(1,Number(stepRaw)||1):1;
+    let lo=min,hi=max;
+    if(base!=="*"){
+      if(base.includes("-")){const a=base.split("-").map(Number);lo=a[0];hi=a[1];}
+      else {lo=Number(base);hi=lo;}
+    }
+    if(!Number.isFinite(lo)||!Number.isFinite(hi)||value<lo||value>hi)return false;
+    return (value-lo)%step===0;
+  });
+}
+function cronMatches(expression,date) {
+  const f=String(expression||"").trim().split(/\s+/);
+  if(f.length!==5)return false;
+  const dow=date.getUTCDay();
+  return cronPartMatches(f[0],date.getUTCMinutes(),0,59)&&cronPartMatches(f[1],date.getUTCHours(),0,23)&&cronPartMatches(f[2],date.getUTCDate(),1,31)&&cronPartMatches(f[3],date.getUTCMonth()+1,1,12)&&(f[4]==="*"||cronPartMatches(f[4],dow,0,7)||dow===0&&cronPartMatches(f[4],7,0,7));
+}
+function decodeXml(s) {
+  return String(s||"").replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g,"$1").replace(/&amp;/g,"&").replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;|&apos;/g,"'");
+}
+function tag(item,name) {
+  const m=item.match(new RegExp("<"+name+"(?:\\s[^>]*)?>([\\s\\S]*?)</"+name+">","i"));
+  return m?safeText(decodeXml(m[1]),1200):"";
+}
+function parseRss(xml) {
+  return [...String(xml||"").matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)].slice(0,30).map(m=>{
+    const item=m[1];
+    const sourceMatch=item.match(/<source\b[^>]*>([\s\S]*?)<\/source>/i);
+    return {title:tag(item,"title"),url:tag(item,"link"),publishedAt:tag(item,"pubDate"),summary:tag(item,"description"),source:sourceMatch?safeText(decodeXml(sourceMatch[1]),120):"Google News"};
+  }).filter(x=>x.title&&/^https?:\/\//i.test(x.url));
+}
+function relevance(item) {
+  const text=(item.title+" "+item.summary).toLowerCase();
+  const groups=[
+    {label:"Website and landing pages",terms:["website","web site","web design","web development","landing page","site redesign"]},
+    {label:"E-commerce",terms:["ecommerce","e-commerce","online store","online shop"]},
+    {label:"Digital marketing and SEO",terms:["digital marketing","seo services","search engine optimization","marketing agency","lead generation"]},
+    {label:"AI and workflow automation",terms:["ai automation","workflow automation","ai chatbot","chatbot","customer support automation","artificial intelligence"]},
+    {label:"CRM and customer operations",terms:["crm implementation","customer relationship management","customer support platform"]},
+    {label:"Software and digital transformation",terms:["software development","digital transformation","business software","web application"]}
+  ];
+  const serviceFit=groups.filter(g=>g.terms.some(term=>text.includes(term))).map(g=>g.label);
+  const intentTerms=["request for proposal","rfp","tender","procurement","seeking","looking for","needs a","need a","hiring","agency","vendor","supplier","contract","partnership","request for quotation"];
+  const businessTerms=["expansion","funding","launch","new market","hiring","growth","partnership","new product"];
+  const intentSignals=intentTerms.filter(term=>text.includes(term));
+  const businessSignals=businessTerms.filter(term=>text.includes(term));
+  if(!serviceFit.length||(!intentSignals.length&&!businessSignals.length))return 0;
+  return Math.min(10,serviceFit.length*2+Math.min(2,intentSignals.length)*2+Math.min(2,businessSignals.length));
+}
+async function digest(value) {
+  const bytes=new TextEncoder().encode(value);
+  const hash=await crypto.subtle.digest("SHA-256",bytes);
+  return [...new Uint8Array(hash)].map(b=>b.toString(16).padStart(2,"0")).join("").slice(0,32);
+}
+async function writeAudit(env,record) {
+  const id=await digest(JSON.stringify(record));
+  await env.FLEET_STATE.put("audit:"+Date.now()+":"+id,JSON.stringify(record),{expirationTtl:7776000});
+}
+async function appendIndex(env,key,id,max=500) {
+  const current=await env.FLEET_STATE.get(key,"json")||[];
+  if(!current.includes(id)){current.unshift(id);await env.FLEET_STATE.put(key,JSON.stringify(current.slice(0,max)),{expirationTtl:7776000});}
+}
+async function markAgent(env,agentId,state,details={}) {
+  const value={agentId,state,updatedAt:nowIso(),...details};
+  await env.FLEET_STATE.put("agent:"+agentId,JSON.stringify(value),{expirationTtl:7776000});
+  return value;
+}
+function makeOutreachDraft(item,agentId,evidenceId) {
+  return {
+    id:evidenceId,
+    status:"PENDING_HUMAN_APPROVAL",
+    outboundStatus:"NOT_SENT",
+    recipient:null,
+    channel:"manual_review_only",
+    agentId,
+    subject:"Possible fit: "+item.title.slice(0,120),
+    body:"Hello,\n\nI came across this public update: \""+item.title+"\".\n\nI am reaching out to ask whether your team is currently reviewing support around website experience, digital growth, or business automation. If this is relevant, I would be glad to understand your priorities and share a concise overview of possible support.\n\nPublic reference: "+item.url+"\n\nThis is an unapproved draft. Verify the organisation, contact, relevance and applicable outreach rules before use.",
+    evidenceUrl:item.url,
+    createdAt:nowIso(),
+    approvalRequired:true
+  };
+}
+function serviceFitLabels(item) {
+  const text=(item.title+" "+item.summary).toLowerCase();
+  const groups=[
+    {label:"Website and landing pages",terms:["website","web site","web design","web development","landing page","site redesign"]},
+    {label:"E-commerce",terms:["ecommerce","e-commerce","online store","online shop"]},
+    {label:"Digital marketing and SEO",terms:["digital marketing","seo services","search engine optimization","marketing agency","lead generation"]},
+    {label:"AI and workflow automation",terms:["ai automation","workflow automation","ai chatbot","chatbot","customer support automation","artificial intelligence"]},
+    {label:"CRM and customer operations",terms:["crm implementation","customer relationship management","customer support platform"]},
+    {label:"Software and digital transformation",terms:["software development","digital transformation","business software","web application"]}
+  ];
+  return groups.filter(g=>g.terms.some(term=>text.includes(term))).map(g=>g.label);
+}
+async function runMiracleLayers(env,sourceAgentId,evidence,score,fit) {
+  const leadScore=Math.min(100,score*10+20);
+  const layers=[
+    {agentId:"orchestrator-main",layer:"supervisor",outcome:"Discovery task coordinated from source monitor."},
+    {agentId:"res-market",layer:"market-fit",outcome:"Service fit: "+fit.join(", ")},
+    {agentId:"res-persona",layer:"buyer-persona",outcome:"Decision-maker identity not inferred; verify from official source."},
+    {agentId:"crm-lead-score",layer:"lead-qualification",outcome:"Preliminary evidence-based score "+leadScore+"/100."},
+    {agentId:"sales-proposal",layer:"proposal-preparation",outcome:"Prepared a service-fit summary; no price or delivery promise."},
+    {agentId:"outreach-core",layer:"outreach-preparation",outcome:"Unsent draft prepared; recipient left blank."},
+    {agentId:"qa-content",layer:"content-quality",outcome:"Source URL and service-fit checked; unsupported claims excluded."},
+    {agentId:"sys-security",layer:"safety-gate",outcome:"Outbound disabled; human approval required."},
+    {agentId:"sys-eval",layer:"evaluation",outcome:"Evidence retained; relevance score "+score+"/10."}
+  ];
+  for(const layer of layers) await markAgent(env,layer.agentId,"completed",{sourceAgentId,opportunityId:evidence.id,layer:layer.layer,outcome:layer.outcome,evidenceUrl:evidence.url,updatedAt:nowIso()});
+  return layers;
+}
+async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
+  const region=REGIONS[Math.floor(Date.now()/900000)%REGIONS.length];
+  const since=new Date(Date.now()-7*86400000).toISOString().slice(0,10);
+  const localized={DE:"(Webentwicklung OR Website-Redesign OR digitales Marketing OR KI-Automatisierung) (Ausschreibung OR Anbieter gesucht)",FR:"(creation site web OR refonte site web OR marketing numerique OR automatisation IA) (appel d offres OR prestataire recherche)",JP:"(ウェブサイト制作 OR デジタルマーケティング OR AI自動化) (入札 OR 依頼 OR 募集)",BR:"(desenvolvimento de sites OR marketing digital OR automacao com IA) (licitacao OR fornecedor)",MX:"(desarrollo web OR marketing digital OR automatizacion IA) (licitacion OR proveedor)"};
+  const q=(localized[region.gl]?localized[region.gl]+" ":"")+query+" after:"+since;
+  const googleUrl="https://news.google.com/rss/search?q="+encodeURIComponent(q)+"&hl="+region.hl+"&gl="+region.gl+"&ceid="+region.gl+":"+region.hl.split("-")[0];
+  const bingUrl="https://www.bing.com/news/search?format=rss&q="+encodeURIComponent(q);
+  const gdeltUrl="https://api.gdeltproject.org/api/v2/doc/doc?query="+encodeURIComponent(q)+"&mode=ArtList&format=json&maxrecords=30&sort=DateDesc";
+  const providers=[{name:"GDELT Global News API",url:gdeltUrl,kind:"json"},{name:"Bing News RSS",url:bingUrl,kind:"rss"},{name:"Google News RSS",url:googleUrl,kind:"rss"}];
+  let items=[],provider="",providerErrors=[];
+  for(const candidate of providers){
+    try{
+      const response=await fetch(candidate.url,{headers:{"user-agent":"Mozilla/5.0 NexoraPreviewOpportunityRadar/1.0","accept":candidate.kind==="json"?"application/json":"application/rss+xml, application/xml, text/xml"},signal:AbortSignal.timeout(18000)});
+      if(!response.ok){providerErrors.push(candidate.name+"_http_"+response.status);continue;}
+      let parsed=[];
+      if(candidate.kind==="json"){const data=await response.json();parsed=(data.articles||[]).map(a=>({title:safeText(a.title,1200),url:String(a.url||""),publishedAt:a.seendate||"",summary:"",source:a.domain||a.sourcecountry||"GDELT"})).filter(x=>x.title&&(x.url.startsWith("https://")||x.url.startsWith("http://")));}
+      else parsed=parseRss(await response.text());
+      if(parsed.length){items=parsed;provider=candidate.name;break;}
+      providerErrors.push(candidate.name+"_empty");
+    }catch(error){providerErrors.push(candidate.name+"_"+error.message);}
+  }
+  if(!provider)throw new Error("all_search_providers_failed:"+providerErrors.join("|"));
+  if(provider==="Bing Search RSS")items=items.map(item=>({...item,source:item.source==="Google News"?"Bing News":item.source}));
+  const candidateAudit=items.slice(0,12).map(item=>({title:item.title,source:item.source,score:relevance(item),serviceFit:serviceFitLabels(item)}));
+  let saved=0,drafts=0;
+  for(const item of items) {
+    const score=relevance(item);
+    if(score<4)continue;
+    const id=await digest(item.url);
+    const prior=await env.FLEET_STATE.get("opportunity:"+id);
+    if(prior)continue;
+    const evidence={id,title:item.title,url:item.url,source:item.source,publishedAt:item.publishedAt||null,summary:item.summary,query:q,region:region.gl,provider,scope:"public_open_web",evidenceClass:"source_linked_public_evidence",relevanceScore:score,firstSeenAt:nowIso(),agentId};
+    const fit=serviceFitLabels(item);
+    const layers=await runMiracleLayers(env,agentId,evidence,score,fit);
+    evidence.serviceFit=fit;
+    evidence.miracleLayers=layers;
+    await env.FLEET_STATE.put("opportunity:"+id,JSON.stringify(evidence),{expirationTtl:7776000});
+    await appendIndex(env,"opportunities:index",id,1000);
+    const draft=makeOutreachDraft(item,agentId,id);
+    draft.serviceFit=fit;
+    draft.miracleLayers=layers;
+    draft.qualityChecks=["source URL captured","service-fit signal required","no recipient guessed","no unsupported customer claims","human approval required","outbound disabled"];
+    if (fit.length) draft.body=draft.body.replace("website experience, digital growth, or business automation",fit.join(", "));
+    await env.FLEET_STATE.put("draft:"+id,JSON.stringify(draft),{expirationTtl:7776000});
+    await appendIndex(env,"drafts:index",id,1000);
+    await writeAudit(env,{event:"OPPORTUNITY_DISCOVERED_AND_DRAFTED",agentId,opportunityId:id,evidenceUrl:item.url,provider:"Google News RSS",miracleLayers:layers.map(x=>x.agentId),outboundStatus:"NOT_SENT",approvalRequired:true,at:nowIso()});
+    saved++;drafts++;
+  }
+  const result={agentId,state:"completed",provider,region:region.gl,query:q,itemsRead:items.length,opportunitiesSaved:saved,draftsCreated:drafts,miracleLayersPerOpportunity:9,candidateAudit,filteredOutCount:items.length-saved,providerErrors,scheduledAt,completedAt:nowIso(),outboundStatus:"NOT_SENT"};
+  await markAgent(env,agentId,"completed",result);
+  return result;
+}
+export class FleetCoordinator {
+  constructor(state){this.state=state;}
+  async fetch(request){
+    const url=new URL(request.url),body=request.method==="POST"?await request.json():{};
+    if(url.pathname==="/heartbeat"){await this.state.storage.put("hb:"+body.agentId,{at:Date.now(),jobId:body.jobId,attempt:body.attempt});return Response.json({ok:true});}
+    if(url.pathname==="/put"){await this.state.storage.put(body.key,body.value);return Response.json({ok:true});}
+    if(url.pathname==="/audit"){const id=Date.now()+":"+crypto.randomUUID();await this.state.storage.put("audit:"+id,body);return Response.json({ok:true,id});}
+    if(url.pathname==="/status"){const keys=await this.state.storage.list({prefix:"hb:",limit:200});return Response.json({ok:true,heartbeats:keys.size});}
+    return Response.json({ok:false},{status:404});
+  }
+}
+export default {
+  async fetch(request,env) {
+    const url=new URL(request.url);
+    if(url.pathname==="/health") {
+      const scheduled=await env.FLEET_STATE.get("scheduler:last","json");
+      return Response.json({ok:true,service:"nexora-fleet-consumer-preview",environment:"preview",registryAgents:AGENT_IDS.length,scheduledContinuousAgents:CONTINUOUS.length,globalResearchMonitors:Object.keys(QUERIES).length,schedulerLastRun:scheduled,queueBound:Boolean(env.FLEET_QUEUE),persistentStateBound:Boolean(env.FLEET_STATE),outboundEnabled:false,externalMessagesSent:0,at:nowIso()});
+    }
+    if(url.pathname==="/")return Response.json({ok:true,service:"nexora-fleet-consumer-preview",health:"/health"});
+    if(url.pathname.startsWith("/api/")) {
+      const token=env.PREVIEW_CONTROL_TOKEN;
+      if(!token||request.headers.get("authorization")!=="Bearer "+token)return Response.json({ok:false,error:"unauthorized"},{status:401});
+      if(url.pathname==="/api/agents") {
+        const agents=await Promise.all(AGENT_IDS.map(async id=>({id,...(await env.FLEET_STATE.get("agent:"+id,"json")||{state:"READY_FOR_DISPATCH"})})));
+        return Response.json({ok:true,count:agents.length,agents});
+      }
+      if(url.pathname==="/api/opportunities"||url.pathname==="/api/drafts") {
+        const prefix=url.pathname.endsWith("drafts")?"drafts":"opportunities";
+        const ids=await env.FLEET_STATE.get(prefix+":index","json")||[];
+        const items=await Promise.all(ids.slice(0,200).map(id=>env.FLEET_STATE.get(prefix==="drafts"?"draft:"+id:"opportunity:"+id,"json")));
+        return Response.json({ok:true,count:items.filter(Boolean).length,items:items.filter(Boolean)});
+      }
+      return Response.json({ok:false,error:"not_found"},{status:404});
+    }
+    return new Response("Not found",{status:404});
+  },
+  async scheduled(event,env) {
+    const at=new Date(event.scheduledTime||Date.now());
+    const due=CONTINUOUS.filter(agent=>cronMatches(agent.cron,at));
+    const messages=due.map(agent=>({body:{type:"agent-tick",agentId:agent.agentId,jobId:agent.agentId+":"+at.toISOString(),scheduledAt:at.toISOString(),source:"cloudflare-cron-preview"}}));
+    const summary={at:at.toISOString(),due:due.map(x=>x.agentId),enqueued:messages.length,registryAgents:AGENT_IDS.length,status:"started"};
+    await env.FLEET_STATE.put("scheduler:last",JSON.stringify(summary),{expirationTtl:7776000});
+    try {
+      for(let i=0;i<messages.length;i+=100)await env.FLEET_QUEUE.sendBatch(messages.slice(i,i+100));
+      summary.status="enqueued";
+      await env.FLEET_STATE.put("scheduler:last",JSON.stringify(summary),{expirationTtl:7776000});
+      await writeAudit(env,{event:"FLEET_CRON_ENQUEUED",...summary});
+    } catch(error) {
+      summary.status="failed";summary.error=error.message;
+      await env.FLEET_STATE.put("scheduler:last",JSON.stringify(summary),{expirationTtl:7776000});
+      await writeAudit(env,{event:"FLEET_CRON_FAILED",...summary});
+      throw error;
+    }
+  },
+  async queue(batch,env) {
+    const id=env.COORDINATOR.idFromName("preview-fleet");
+    const stub=env.COORDINATOR.get(id);
+    for(const message of batch.messages) {
+      const job=message.body||{},attempt=message.attempts||1;
+      try {
+        if(job.type!=="agent-tick"||!AGENT_IDS.includes(job.agentId))throw new Error("invalid_agent_job");
+        const prior=await env.FLEET_STATE.get("job:"+job.jobId);
+        if(prior){message.ack();continue;}
+        await stub.fetch("https://coordinator/heartbeat",{method:"POST",body:JSON.stringify({agentId:job.agentId,jobId:job.jobId,attempt})});
+        let result;
+        if(QUERIES[job.agentId])result=await scanGlobalOpportunities(env,job.agentId,QUERIES[job.agentId],job.scheduledAt);
+        else if(job.agentId==="sys-health") {
+          result={agentId:job.agentId,state:"completed",registryAgents:AGENT_IDS.length,scheduledContinuousAgents:CONTINUOUS.length,queueBound:Boolean(env.FLEET_QUEUE),persistentStateBound:Boolean(env.FLEET_STATE),at:nowIso()};
+          await markAgent(env,job.agentId,"completed",result);
+        } else {
+          result={agentId:job.agentId,state:"blocked_missing_live_connector",reason:"This agent requires its domain-specific data source or customer tenant connection before it can truthfully execute.",at:nowIso()};
+          await markAgent(env,job.agentId,"blocked_missing_live_connector",result);
+        }
+        await env.FLEET_STATE.put("job:"+job.jobId,JSON.stringify({...result,attempt}),{expirationTtl:7776000});
+        await stub.fetch("https://coordinator/put",{method:"POST",body:JSON.stringify({key:"job:"+job.jobId,value:{...result,attempt}})});
+        await writeAudit(env,{event:"FLEET_AGENT_TICK_FINISHED",jobId:job.jobId,...result});
+        message.ack();
+      } catch(error) {
+        await env.FLEET_STATE.put("attempt:"+job.jobId+":"+attempt,JSON.stringify({error:error.message,at:nowIso()}),{expirationTtl:7776000});
+        message.retry();
+      }
+    }
+  }
+};

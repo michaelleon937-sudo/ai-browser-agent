@@ -1,0 +1,25 @@
+name = "nexora-fleet-consumer-preview"
+main = "worker.js"
+compatibility_date = "2026-12-31"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+[observability]
+enabled = true
+[triggers]
+crons = ["*/15 * * * *"]
+[[queues.producers]]
+binding = "FLEET_QUEUE"
+queue = "nexora-fleet-jobs-preview"
+[[queues.consumers]]
+queue = "nexora-fleet-jobs-preview"
+max_batch_size = 10
+max_retries = 5
+max_wait_time_ms = 5000
+dead_letter_queue = "nexora-fleet-jobs-dlq-preview"
+[[kv_namespaces]]
+binding = "FLEET_STATE"
+id = "0ed7588748ab474caae209dbf1a4b4c4"
+[[durable_objects.bindings]]
+name = "COORDINATOR"
+class_name = "FleetCoordinator"
+script_name = "nexora-fleet-consumer-preview"
