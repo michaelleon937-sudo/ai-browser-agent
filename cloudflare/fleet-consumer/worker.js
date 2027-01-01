@@ -282,6 +282,11 @@ async function runMiracleLayers(env,sourceAgentId,evidence,score,fit) {
   for(const layer of layers) await markAgent(env,layer.agentId,"completed",{sourceAgentId,opportunityId:evidence.id,layer:layer.layer,outcome:layer.outcome,evidenceUrl:evidence.url,updatedAt:nowIso()});
   return layers;
 }
+function isRecentPublicEvidence(item) {
+  const published=Date.parse(String(item.publishedAt||""));
+  const now=Date.now();
+  return Number.isFinite(published)&&published>=now-90*86400000&&published<=now+86400000;
+}
 function isFreshProcurement(item) {
   const now=Date.now();
   const deadline=Date.parse(String(item.deadline||""));
@@ -333,15 +338,17 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
         parsed=(data.notices||[]).map(n=>{const pub=textValue(n["publication-number"]);const title=textValue(n["notice-title"]);const buyer=textValue(n["buyer-name"]);const country=textValue(n["buyer-country"]);const cpv=textValue(n["classification-cpv"]);const deadline=textValue(n["deadline-receipt-tender-date-lot"]);const value=textValue(n["estimated-value-glo"]);const links=n.links||{};const url=textValue(links.html)||textValue(links["html-download"])||"https://ted.europa.eu/en/notice/"+encodeURIComponent(pub)+"/html";return {title:safeText(title,1200),url,publishedAt:textValue(n["publication-date"]),summary:safeText("Active public procurement notice; buyer "+buyer+"; country "+country+"; CPV "+cpv+"; deadline "+deadline+"; estimated value "+value,1800),deadline,source:"TED Search API"};}).filter(x=>x.title&&x.url.startsWith("https://"));
       }
       else if(candidate.kind==="hn"){const data=await response.json();parsed=(data.hits||[]).map(hit=>({title:safeText(hit.title,1200),url:String(hit.url||"https://news.ycombinator.com/item?id="+hit.objectID),publishedAt:String(hit.created_at||""),summary:safeText(hit.story_text||("Hacker News discussion by "+String(hit.author||"unknown")+"; points "+String(hit.points||0)),1800),source:"Hacker News Algolia"})).filter(x=>x.title&&x.url.startsWith("https://"));}
-      else if(candidate.kind==="github"){const data=await response.json();parsed=(data.items||[]).map(item=>({title:safeText(item.title,1200),url:String(item.html_url||""),publishedAt:String(item.updated_at||item.created_at||""),summary:safeText(item.body||"",1800),source:"GitHub Issues Search"})).filter(x=>x.title&&x.url.startsWith("https://"));}
+      else if(candidate.kind==="github"){const data=await response.json();parsed=(data.items||[]).map(item=>({title:safeText(item.title,1200),url:String(item.html_url||""),publishedAt:String(item.created_at||""),summary:safeText(item.body||"",1800),source:"GitHub Issues Search"})).filter(x=>x.title&&x.url.startsWith("https://"));}
       else if(candidate.kind==="html")parsed=parseDuckDuckGo(await response.text());
       else parsed=parseRss(await response.text()).map(item=>({...item,source:candidate.name}));
-      if(candidate.kind==="ted"||candidate.kind==="worldbank") parsed=parsed.filter(isFreshProcurement);
-      providerItemCount+=parsed.length;
-      providerAudit.push(...parsed.slice(0,10).map(item=>({title:item.title,url:item.url,source:candidate.name,publishedAt:item.publishedAt||null,score:relevance(item),serviceFit:serviceFitLabels(item)})));
+      const rawCount=parsed.length;
+      providerItemCount+=rawCount;
+      const procurement=candidate.kind==="ted"||candidate.kind==="worldbank";
+      providerAudit.push(...parsed.slice(0,10).map(item=>({title:item.title,url:item.url,source:candidate.name,publishedAt:item.publishedAt||null,score:relevance(item),serviceFit:serviceFitLabels(item),freshnessStatus:procurement?(isFreshProcurement(item)?"FRESH":"STALE_OR_EXPIRED"):(isRecentPublicEvidence(item)?"FRESH":"STALE_OR_UNDATED")})));
+      parsed=procurement?parsed.filter(isFreshProcurement):parsed.filter(isRecentPublicEvidence);
       const qualified=parsed.filter(item=>relevance(item)>=4);
       if(qualified.length){items=qualified;provider=candidate.name;break;}
-      providerErrors.push(candidate.name+(parsed.length?"_no_qualified_buyer_intent":"_empty"));
+      providerErrors.push(candidate.name+(parsed.length?"_no_qualified_buyer_intent":rawCount?"_stale_or_undated":"_empty"));
     }catch(error){providerErrors.push(candidate.name+"_"+error.message);}
   }
   if(!provider){
