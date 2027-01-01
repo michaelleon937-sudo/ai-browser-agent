@@ -118,3 +118,19 @@ test("fresh Lithuanian technology marketing strategy tender is recognized as Gro
   assert.ok(serviceFitLabels(item).includes("Digital marketing and SEO"));
   assert.ok(relevance(item)>=4);
 });
+
+test("creative agency and media production procurement is excluded from the active service scope",()=>{
+  const item={source:"TED Search API",title:"Lithuania – Advertising services – Kūrybinės agentūros paslaugos, integruotos rinkodaros ir komunikacijos projektams bei veiksmams įgyvendinti",summary:"Active public procurement notice; CPV 79341000; deadline 2027-01-29+02:00"};
+  assert.deepEqual(serviceFitLabels(item),[]);
+  assert.equal(relevance(item),0);
+});
+test("GitHub product discussions are not customer leads without an explicit agency or procurement request",()=>{
+  const item={source:"GitHub Issues Search",title:"Flag suspected fraud on inbound leads and pause automated outreach until review",summary:"A seller needs help with website inquiry handling. Product decision requested: should a warning be advisory only?"};
+  assert.deepEqual(serviceFitLabels(item),[]);
+  assert.equal(relevance(item),0);
+});
+test("an explicit agency RFP from a public issue source remains eligible",()=>{
+  const item={source:"GitHub Issues Search",title:"RFP: looking for a web development agency",summary:"Request for proposal for website development and landing page redesign."};
+  assert.ok(serviceFitLabels(item).includes("Website and landing pages"));
+  assert.ok(relevance(item)>=4);
+});

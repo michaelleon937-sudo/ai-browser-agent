@@ -232,6 +232,7 @@ function parseDuckDuckGo(html) {
 }
 export function relevance(item) {
   const text=(item.title+" "+item.summary).toLowerCase();
+  if (isMediaScopeExcluded(text) || !hasExplicitBuyerIntent(item, text)) return 0;
   const groups=[
     {label:"Website and landing pages",terms:["website","web site","web design","web development","landing page","site redesign","website maintenance","website migration","website accessibility","web accessibility","website performance","website copywriting","website content","booking website","appointment booking"]},
     {label:"E-commerce",terms:["ecommerce","e-commerce","online store","online shop"]},
@@ -285,8 +286,18 @@ function makeOutreachDraft(item,agentId,evidenceId) {
     approvalRequired:true
   };
 }
+const MEDIA_SCOPE_EXCLUSIONS = ["creative agency", "creative agency services", "creative services", "creative studio", "graphic design", "graphic design services", "video production", "video editing", "motion graphics", "animation production", "3d rendering", "logo design", "branding agency", "brand identity", "photography services", "film production", "printing services", "advertising production", "visual design", "kūrybinės agentūros", "kūrybinės paslaugos", "grafinis dizainas", "vaizdo įrašų gamyba", "animacijos gamyba", "logotipo dizainas"];
+const EXPLICIT_BUYER_TERMS = ["request for proposal", "request for quotation", "request for bids", "invitation to tender", "invitation to bid", "vendor wanted", "agency wanted", "looking for an agency", "seeking an agency", "need an agency", "looking for a vendor", "seeking a vendor", "need a vendor", "looking for a provider", "seeking a provider", "need a provider", "looking for a consultant", "seeking a consultant", "need a consultant"];
+function isMediaScopeExcluded(text) {
+  return MEDIA_SCOPE_EXCLUSIONS.some(term => text.includes(term));
+}
+function hasExplicitBuyerIntent(item, text) {
+  if (item.source !== "GitHub Issues Search" && item.source !== "Hacker News Algolia") return true;
+  return EXPLICIT_BUYER_TERMS.some(term => text.includes(term));
+}
 export function serviceFitLabels(item) {
   const text=(item.title+" "+item.summary).toLowerCase();
+  if (isMediaScopeExcluded(text) || !hasExplicitBuyerIntent(item, text)) return [];
   const groups=[
     {label:"Website and landing pages",terms:["website","web site","web design","web development","landing page","site redesign","website maintenance","website migration","website accessibility","web accessibility","website performance","website copywriting","website content","booking website","appointment booking"]},
     {label:"E-commerce",terms:["ecommerce","e-commerce","online store","online shop"]},
@@ -451,7 +462,7 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
     const id=await digest(item.url);
     const prior=await env.FLEET_STATE.get("opportunity:"+id);
     if(prior)continue;
-    const evidence={id,title:item.title,url:item.url,source:item.source,publishedAt:item.publishedAt||null,summary:item.summary,query:q,region:region.gl,provider,scope:"public_open_web",evidenceClass:"source_linked_public_evidence",relevanceScore:score,firstSeenAt:nowIso(),agentId};
+    const evidence={id,title:item.title,url:item.url,source:item.source,publishedAt:item.publishedAt||null,summary:item.summary,query:q,region:item.country||region.gl,searchRegion:region.gl,buyer:item.buyer||null,country:item.country||null,deadline:item.deadline||null,estimatedValue:item.estimatedValue||null,category:item.category||null,provider,scope:"public_open_web",evidenceClass:"source_linked_public_evidence",relevanceScore:score,firstSeenAt:nowIso(),agentId};
     const fit=serviceFitLabels(item);
     const layers=await runMiracleLayers(env,agentId,evidence,score,fit);
     evidence.serviceFit=fit;
@@ -459,6 +470,11 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
     await env.FLEET_STATE.put("opportunity:"+id,JSON.stringify(evidence),{expirationTtl:7776000});
     await appendIndex(env,"opportunities:index",id,1000);
     const draft=makeOutreachDraft(item,agentId,id);
+    draft.buyer=item.buyer||null;
+    draft.country=item.country||null;
+    draft.deadline=item.deadline||null;
+    draft.estimatedValue=item.estimatedValue||null;
+    draft.cpv=item.category||null;
     draft.serviceFit=fit;
     draft.miracleLayers=layers;
     draft.qualityChecks=["source URL captured","service-fit signal required","no recipient guessed","no unsupported customer claims","human approval required","outbound disabled"];
