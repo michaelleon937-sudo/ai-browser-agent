@@ -27,14 +27,14 @@ test("existing Preview control credentials remain accepted", async () => {
 });
 
 test("new PR131 Preview aliases are accepted without replacing legacy secrets", async () => {
-  const env = { CONTROL_TOKEN: "legacy-control-token", NEXORA_AGENT_SHARED_SECRET: "a".repeat(48), PR131_CONTROL_TOKEN: "pr131-control-token", PR131_TENANT_SIGNING_SECRET: "b".repeat(48) };
-  const claims = await authenticate(request("Bearer pr131-control-token", `signed:${env.PR131_TENANT_SIGNING_SECRET}`, "operator-1"), env, {});
+  const env = { CONTROL_TOKEN: "legacy-control-token", NEXORA_AGENT_SHARED_SECRET: "a".repeat(48), PR131_CONTROL_TOKEN: "pr131-control-token", PR131_TENANT_KEY: "b".repeat(48) };
+  const claims = await authenticate(request("Bearer pr131-control-token", `signed:${env.PR131_TENANT_KEY}`, "operator-1"), env, {});
   assert.equal(claims.tenantId, "tenant-1");
 });
 
 test("unknown control tokens are rejected", async () => {
-  const env = { CONTROL_TOKEN: "legacy-control-token", NEXORA_AGENT_SHARED_SECRET: "a".repeat(48), PR131_CONTROL_TOKEN: "pr131-control-token", PR131_TENANT_SIGNING_SECRET: "b".repeat(48) };
-  await assert.rejects(() => authenticate(request("Bearer wrong-token", `signed:${env.PR131_TENANT_SIGNING_SECRET}`), env, {}), (error) => error.status === 401 && error.code === "control_token_invalid");
+  const env = { CONTROL_TOKEN: "legacy-control-token", NEXORA_AGENT_SHARED_SECRET: "a".repeat(48), PR131_CONTROL_TOKEN: "pr131-control-token", PR131_TENANT_KEY: "b".repeat(48) };
+  await assert.rejects(() => authenticate(request("Bearer wrong-token", `signed:${env.PR131_TENANT_KEY}`), env, {}), (error) => error.status === 401 && error.code === "control_token_invalid");
 });
 
 test("missing control or signing credentials remain fail-closed", async () => {

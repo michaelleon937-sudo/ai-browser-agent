@@ -20527,7 +20527,7 @@ async function consumeTenantTokenReplay(claims, env, ctx) {
 __name(consumeTenantTokenReplay, "consumeTenantTokenReplay");
 async function authenticateControlRequest(request, env, ctx) {
   const controlTokens = [env.CONTROL_TOKEN, env.PR131_CONTROL_TOKEN].filter((value) => typeof value === "string" && value.length > 0);
-  const tenantSecrets = [env.NEXORA_AGENT_SHARED_SECRET, env.PR131_TENANT_SIGNING_SECRET].filter((value) => typeof value === "string" && value.length >= 32);
+  const tenantSecrets = [env.NEXORA_AGENT_SHARED_SECRET, env.PR131_TENANT_KEY].filter((value) => typeof value === "string" && value.length >= 32);
   if (!controlTokens.length || !tenantSecrets.length) {
     throw new ControlError(503, "control_not_configured", "The signed Nexora control credentials have not been configured");
   }
