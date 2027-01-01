@@ -1,6 +1,6 @@
 const AGENT_IDS = "browser-core research-core creative-core financial-core outreach-core website-core orchestrator-main monitor-news monitor-clients monitor-competitors monitor-opportunities pres-pitch pres-report pres-social fin-pricing fin-roi fin-cost res-market res-persona res-seo out-linkedin out-email out-followup mon-tech-news mon-design-trends mon-africa-biz mon-client-mentions mon-google-alerts mon-twitter-x mon-linkedin-signals mon-funding mon-tenders-tz mon-tenders-ke mon-tenders-ug mon-crypto-web3 mon-ai-tools mon-cloudflare mon-github-trends mon-regulatory cre-logo cre-brand-kit cre-social-pack cre-presentation cre-video-script cre-3d cre-print cre-ui-mock cre-motion cre-packaging res-competitor-deep res-customer-interview res-pricing-intel res-content-gap res-local-seo res-industry-report res-talent sales-proposal sales-quote sales-case-study sales-objection sales-pipeline sales-discovery crm-lead-score crm-enrich crm-churn crm-upsell crm-onboarding crm-nps web-landing web-seo-audit web-performance web-accessibility web-copy web-migration qa-visual qa-content repair-auto ind-agri ind-fintech ind-tourism ind-edu ind-health ind-retail ind-logistics ind-realestate sys-memory sys-cost sys-health sys-eval sys-security".split(/\s+/);
 const CONTINUOUS = [
-  ["monitor-news","*/30 * * * *"],["monitor-clients","0 */2 * * *"],["monitor-competitors","0 */4 * * *"],["monitor-opportunities","0 */6 * * *"],["out-followup","0 9 * * *"],["mon-tech-news","*/45 * * * *"],["mon-design-trends","0 */3 * * *"],["mon-africa-biz","0 */4 * * *"],["mon-client-mentions","0 */2 * * *"],["mon-google-alerts","0 */1 * * *"],["mon-twitter-x","*/20 * * * *"],["mon-linkedin-signals","0 */3 * * *"],["mon-funding","0 */6 * * *"],["mon-tenders-tz","0 6,12,18 * * *"],["mon-tenders-ke","0 7,13,19 * * *"],["mon-tenders-ug","0 8,14,20 * * *"],["mon-crypto-web3","*/30 * * * *"],["mon-ai-tools","0 */2 * * *"],["mon-cloudflare","0 */6 * * *"],["mon-github-trends","0 */4 * * *"],["mon-regulatory","0 7 * * *"],["sales-pipeline","0 8 * * 1-5"],["crm-churn","0 9 * * 1"],["crm-upsell","0 10 * * 2"],["crm-nps","0 11 * * 3"],["sys-memory","0 */1 * * *"],["sys-cost","0 * * * *"],["sys-health","*/15 * * * *"],["sys-eval","0 2 * * *"],["sys-security","0 3 * * *"]
+  ["monitor-news","5,35 * * * *"],["monitor-clients","5 */2 * * *"],["monitor-competitors","10 */4 * * *"],["monitor-opportunities","15 */6 * * *"],["out-followup","0 9 * * *"],["mon-tech-news","10,55 * * * *"],["mon-design-trends","20 */3 * * *"],["mon-africa-biz","25 */4 * * *"],["mon-client-mentions","30 */2 * * *"],["mon-google-alerts","35 */1 * * *"],["mon-twitter-x","5,25,45 * * * *"],["mon-linkedin-signals","40 */3 * * *"],["mon-funding","45 */6 * * *"],["mon-tenders-tz","5 6,12,18 * * *"],["mon-tenders-ke","20 7,13,19 * * *"],["mon-tenders-ug","35 8,14,20 * * *"],["mon-crypto-web3","15,45 * * * *"],["mon-ai-tools","50 */2 * * *"],["mon-cloudflare","55 */6 * * *"],["mon-github-trends","5 */4 * * *"],["mon-regulatory","10 7 * * *"],["sales-pipeline","0 8 * * 1-5"],["crm-churn","0 9 * * 1"],["crm-upsell","0 10 * * 2"],["crm-nps","0 11 * * 3"],["sys-memory","0 */1 * * *"],["sys-cost","0 * * * *"],["sys-health","*/15 * * * *"],["sys-eval","0 2 * * *"],["sys-security","0 3 * * *"]
 ].map(([agentId,cron])=>({agentId,cron}));
 const QUERIES = {
   "monitor-news":"(AI automation OR digital transformation OR SaaS) (RFP OR tender OR partnership OR expansion)",
@@ -254,7 +254,13 @@ export default {
         if(prior){message.ack();continue;}
         await stub.fetch("https://coordinator/heartbeat",{method:"POST",body:JSON.stringify({agentId:job.agentId,jobId:job.jobId,attempt})});
         let result;
-        if(QUERIES[job.agentId])result=await scanGlobalOpportunities(env,job.agentId,QUERIES[job.agentId],job.scheduledAt);
+                if(QUERIES[job.agentId]) {
+          const lastSearch=Number(await env.FLEET_STATE.get("provider:last-scan")||0);
+          const waitMs=15000-(Date.now()-lastSearch);
+          if(waitMs>0){message.retry({delaySeconds:Math.max(1,Math.ceil(waitMs/1000))});continue;}
+          await env.FLEET_STATE.put("provider:last-scan",String(Date.now()),{expirationTtl:300});
+          result=await scanGlobalOpportunities(env,job.agentId,QUERIES[job.agentId],job.scheduledAt);
+        }
         else if(job.agentId==="sys-health") {
           result={agentId:job.agentId,state:"completed",registryAgents:AGENT_IDS.length,scheduledContinuousAgents:CONTINUOUS.length,queueBound:Boolean(env.FLEET_QUEUE),persistentStateBound:Boolean(env.FLEET_STATE),at:nowIso()};
           await markAgent(env,job.agentId,"completed",result);
@@ -268,7 +274,8 @@ export default {
         message.ack();
       } catch(error) {
         await env.FLEET_STATE.put("attempt:"+job.jobId+":"+attempt,JSON.stringify({error:error.message,at:nowIso()}),{expirationTtl:7776000});
-        message.retry();
+        const rateLimited=error.message.includes("429")||error.message.includes("503");
+        message.retry({delaySeconds:rateLimited?180:30});
       }
     }
   }

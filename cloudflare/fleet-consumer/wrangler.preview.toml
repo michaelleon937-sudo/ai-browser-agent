@@ -6,7 +6,7 @@ workers_dev = true
 [observability]
 enabled = true
 [triggers]
-crons = ["*/15 * * * *"]
+crons = ["*/5 * * * *"]
 [[queues.producers]]
 binding = "FLEET_QUEUE"
 queue = "nexora-fleet-jobs-preview"

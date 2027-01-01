@@ -15,6 +15,11 @@ test("30 continuous agents have explicit cron schedules", () => {
   const entries = [...match[1].matchAll(/\["([^"]+)","([^"]+)"\]/g)];
   assert.equal(entries.length, 30);
 });
+test("all continuous schedule minute slots align with the five-minute Cron trigger", () => {
+  const match = source.match(/const CONTINUOUS = \[([\s\S]*?)\]\.map/);
+  const entries = [...match[1].matchAll(/\["([^"]+)","([^"]+)"\]/g)];
+  assert.ok(entries.every(x => x[2].split(/\s+/)[0].split(",").every(v => v === "*" || v.startsWith("*/") || Number(v) % 5 === 0)));
+});
 test("global search has GDELT, Bing News and Google News fallbacks", () => {
   assert.ok(source.includes("GDELT Global News API"));
   assert.ok(source.includes("Bing News RSS"));
@@ -28,6 +33,11 @@ test("nine miracle layers are defined", () => {
   assert.ok(match);
   const ids = [...match[1].matchAll(/agentId:"([^"]+)"/g)].map(x => x[1]);
   assert.equal(ids.length, 9);
+});
+test("global research is throttled and provider rate limits back off", () => {
+  assert.ok(source.includes('provider:last-scan'));
+  assert.ok(source.includes('message.retry({delaySeconds:Math.max(1,Math.ceil(waitMs/1000))})'));
+  assert.ok(source.includes('message.retry({delaySeconds:rateLimited?180:30})'));
 });
 test("outreach drafts remain approval-only and unsent", () => {
   assert.ok(source.includes('status:"PENDING_HUMAN_APPROVAL"'));

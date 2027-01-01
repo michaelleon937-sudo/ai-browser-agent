@@ -6,9 +6,11 @@ This directory is the source of truth for the Preview-only Cloudflare Queue cons
 
 - 90 registered specialist agent IDs.
 - 30 continuous agents with explicit cron expressions.
-- 18 global research monitors using public open-web sources.
+- Five-minute Cloudflare Cron trigger evaluates every schedule; global monitors are staggered across minute slots.
+- 19 research/market monitors use public open-web sources.
 - 16 rotating regions: US, GB, CA, AU, IN, SG, ZA, NG, KE, TZ, AE, DE, FR, JP, BR and MX.
 - Provider chain: GDELT Global News API, Bing News RSS, Google News RSS.
+- A 15-second shared research throttle and 180-second retry backoff protect providers from bursts and 429/503 responses.
 - KV persistence for source evidence, agent state, job idempotency, drafts and audit events.
 - Nine deterministic quality/safety layers for each qualified opportunity: supervisor, market fit, buyer-persona verification, lead scoring, proposal preparation, outreach preparation, content QA, security gate and evaluation.
 
