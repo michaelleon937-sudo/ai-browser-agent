@@ -190,13 +190,14 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   const tedBody={query:"notice-type IN (cn-standard) AND classification-cpv IN (72413000 79310000 79340000 79341000 79342000 79413000)",fields:["publication-number","notice-title","buyer-name","buyer-country","publication-date","classification-cpv","deadline-receipt-tender-date-lot","estimated-value-glo","links"],limit:25,scope:"ACTIVE",checkQuerySyntax:false,paginationMode:"PAGE_NUMBER",page:1,onlyLatestVersions:true};
   const useTed=["monitor-opportunities","monitor-news","mon-tech-news"].includes(agentId);
   const providers=[...(useWorldBank?[{name:"The World Bank: Procurement Notices API",url:wbUrl,kind:"worldbank",timeout:12000}]:[]),...(useTed?[{name:"TED Search API",url:"https://api.ted.europa.eu/v3/notices/search",method:"POST",body:tedBody,kind:"ted",timeout:15000}]:[]),{name:"GDELT Global News API",url:gdeltUrl,kind:"json",timeout:20000},{name:"DuckDuckGo HTML Search",url:ddgUrl,kind:"html",timeout:15000},{name:"Bing Search RSS",url:bingUrl,kind:"rss",timeout:10000},{name:"Google News RSS",url:googleUrl,kind:"rss",timeout:10000}];
-  let items=[],provider="",providerErrors=[];
+  let items=[],provider="",providerErrors=[],hadSuccessfulResponse=false,providerItemCount=0;
   for(const candidate of providers){
     try{
       const headers={"user-agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36","accept":candidate.kind==="ted"||candidate.kind==="json"||candidate.kind==="worldbank"?"application/json":candidate.kind==="html"?"text/html,application/xhtml+xml":"application/rss+xml, application/xml, text/xml"};
       if(candidate.method==="POST")headers["content-type"]="application/json";
       const response=await fetch(candidate.url,{method:candidate.method||"GET",headers,body:candidate.body?JSON.stringify(candidate.body):undefined,signal:AbortSignal.timeout(candidate.timeout)});
       if(!response.ok){providerErrors.push(candidate.name+"_http_"+response.status);continue;}
+      hadSuccessfulResponse=true;
       let parsed=[];
       if(candidate.kind==="json"){const data=await response.json();parsed=(data.articles||[]).map(a=>({title:safeText(a.title,1200),url:String(a.url||""),publishedAt:a.seendate||"",summary:"",source:a.domain||a.sourcecountry||"GDELT"})).filter(x=>x.title&&(x.url.startsWith("https://")||x.url.startsWith("http://")));}
       else if(candidate.kind==="worldbank"){
@@ -213,12 +214,20 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
       else if(candidate.kind==="html")parsed=parseDuckDuckGo(await response.text());
       else parsed=parseRss(await response.text()).map(item=>({...item,source:candidate.name}));
       if(candidate.kind==="ted"||candidate.kind==="worldbank") parsed=parsed.filter(isFreshProcurement);
+      providerItemCount+=parsed.length;
       const qualified=parsed.filter(item=>relevance(item)>=4);
       if(qualified.length){items=qualified;provider=candidate.name;break;}
       providerErrors.push(candidate.name+(parsed.length?"_no_qualified_buyer_intent":"_empty"));
     }catch(error){providerErrors.push(candidate.name+"_"+error.message);}
   }
-  if(!provider)throw new Error("all_search_providers_failed:"+providerErrors.join("|"));
+  if(!provider){
+    if(hadSuccessfulResponse){
+      const result={agentId,state:"completed",outcome:"no_qualified_results",provider:null,region:region.gl,query:q,itemsRead:providerItemCount,opportunitiesSaved:0,draftsCreated:0,miracleLayersPerOpportunity:0,candidateAudit:[],filteredOutCount:providerItemCount,providerErrors,scheduledAt,completedAt:nowIso(),outboundStatus:"NOT_SENT"};
+      await markAgent(env,agentId,"completed",result);
+      return result;
+    }
+    throw new Error("all_search_providers_failed:"+providerErrors.join("|"));
+  }
   if(provider==="Bing Search RSS")items=items.map(item=>({...item,source:item.source==="Google News"?"Bing News":item.source}));
   const candidateAudit=items.slice(0,12).map(item=>({title:item.title,source:item.source,score:relevance(item),serviceFit:serviceFitLabels(item)}));
   let saved=0,drafts=0;
