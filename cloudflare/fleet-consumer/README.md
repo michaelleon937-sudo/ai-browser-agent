@@ -10,9 +10,9 @@ This directory is the source of truth for the Preview-only Cloudflare Queue cons
 - 16 rotating regions: US, GB, CA, AU, IN, SG, ZA, NG, KE, TZ, AE, DE, FR, JP, BR and MX.
 - Public discovery providers: GDELT Global News API, DuckDuckGo HTML Search, Bing Search RSS, Google News RSS, Hacker News Algolia and GitHub Issues Search. Procurement monitors also use the no-key TED Search API and World Bank Procurement Notices API.
 - Provider fallback continues when a source returns no qualified buyer-intent results. Successful empty scans are recorded as completed; Queue retries are reserved for full provider outages. A 15-second shared throttle and retry backoff protect providers from bursts and 429/503 responses.
-- Procurement notices must have a future deadline or be published within 90 days. TED CPV scope is restricted to website design, market research, advertising/marketing and marketing-management services.
+- All public web results must have a publication date within 90 days; undated and stale items are rejected. Procurement notices may also qualify with a future deadline. TED CPV scope is restricted to website design, market research, advertising/marketing and marketing-management services.
 - A result must contain both a Nexora catalog service-fit signal and explicit purchase/procurement intent. Generic agency/vendor/hiring terms do not qualify by themselves; recruitment and sponsorship posts are excluded.
-- KV persists source-linked evidence, agent state, idempotent jobs, drafts and audit events. Rejected candidate titles, source URLs, publication dates, scores and service-fit labels are retained in completed job audits even when no opportunity qualifies.
+- KV persists source-linked evidence, agent state, idempotent jobs, drafts and audit events. Rejected candidate titles, source URLs, publication dates, scores, service-fit labels and FRESH/STALE status are retained in completed job audits even when no opportunity qualifies. Hacker News and GitHub queries use simplified role-specific phrase anchors to avoid unsupported boolean syntax.
 - Nine deterministic quality/safety layers run on qualified opportunities: supervisor, market fit, buyer-persona verification gate, lead scoring, proposal preparation, outreach preparation, content QA, security gate and evaluation.
 
 ## Safety and readiness boundaries
@@ -26,7 +26,7 @@ This directory is the source of truth for the Preview-only Cloudflare Queue cons
 
 ## Verification
 
-- Fleet and Telegram Preview local Node checks: 29 tests passed, 0 failed.
+- Fleet and Telegram Preview local Node checks: 33 tests passed, 0 failed.
 - Syntax checks passed for the fleet Worker, restored Production Telegram Worker and isolated Telegram Preview Worker.
 - CircleCI pipeline 14 was blocked before job execution because the free plan had no credits; no paid upgrade or top-up was made.
 
