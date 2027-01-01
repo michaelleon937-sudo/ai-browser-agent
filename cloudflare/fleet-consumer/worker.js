@@ -93,11 +93,11 @@ function relevance(item) {
     {label:"Software and digital transformation",terms:["software development","digital transformation","business software","web application"]}
   ];
   const serviceFit=groups.filter(g=>g.terms.some(term=>text.includes(term))).map(g=>g.label);
-  const intentTerms=["request for proposal","rfp","tender","procurement","seeking","looking for","needs a","need a","hiring","agency","vendor","supplier","contract","partnership","request for quotation"];
+  const intentTerms=["request for proposal","request for quotation","request for bids","invitation to tender","invitation to bid","rfp","tender","procurement","seeking","seeking a provider","looking for","looking to hire","needs a","need a","hiring","soliciting bids","vendor wanted"];
   const businessTerms=["expansion","funding","launch","new market","hiring","growth","partnership","new product"];
   const intentSignals=intentTerms.filter(term=>text.includes(term));
   const businessSignals=businessTerms.filter(term=>text.includes(term));
-  if(!serviceFit.length||(!intentSignals.length&&!businessSignals.length))return 0;
+  if(!serviceFit.length||!intentSignals.length)return 0;
   return Math.min(10,serviceFit.length*2+Math.min(2,intentSignals.length)*2+Math.min(2,businessSignals.length));
 }
 async function digest(value) {
@@ -170,18 +170,29 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   const bingUrl="https://www.bing.com/search?format=rss&q="+encodeURIComponent(q)+"&cc="+region.gl;
   const ddgUrl="https://html.duckduckgo.com/html/?q="+encodeURIComponent(q)+"&kl="+region.gl.toLowerCase()+"-en&df=w";
   const gdeltUrl="https://api.gdeltproject.org/api/v2/doc/doc?query="+encodeURIComponent(q)+"&mode=ArtList&format=json&maxrecords=10&sort=DateDesc";
+  const wbParams=new URLSearchParams({format:"json",rows:"50",os:"0",srt:"noticedate desc,id asc",qterm:agentId.startsWith("mon-tenders-")?"ICT services":agentId==="mon-funding"?"digital transformation":"software development"});
+  const wbCountries={"mon-tenders-tz":"Tanzania","mon-tenders-ke":"Kenya","mon-tenders-ug":"Uganda"};
+  if(wbCountries[agentId])wbParams.set("project_ctry_name",wbCountries[agentId]);
+  const wbUrl="https://search.worldbank.org/api/v2/procnotices?"+wbParams.toString();
+  const useWorldBank=["monitor-opportunities","monitor-news","mon-tech-news","mon-funding","mon-tenders-tz","mon-tenders-ke","mon-tenders-ug"].includes(agentId);
   const tedBody={query:"notice-type IN (cn-standard) AND classification-cpv IN (72000000 72200000 72400000 72413000 79310000 79340000 79341000 79342000 79413000 79416000 79933000)",fields:["publication-number","notice-title","buyer-name","buyer-country","publication-date","classification-cpv","deadline-receipt-tender-date-lot","estimated-value-glo","links"],limit:25,scope:"ACTIVE",checkQuerySyntax:false,paginationMode:"PAGE_NUMBER",page:1,onlyLatestVersions:true};
   const useTed=["monitor-opportunities","monitor-news","mon-tech-news","mon-funding"].includes(agentId);
-  const providers=[...(useTed?[{name:"TED Search API",url:"https://api.ted.europa.eu/v3/notices/search",method:"POST",body:tedBody,kind:"ted",timeout:15000}]:[]),{name:"GDELT Global News API",url:gdeltUrl,kind:"json",timeout:20000},{name:"DuckDuckGo HTML Search",url:ddgUrl,kind:"html",timeout:15000},{name:"Bing Search RSS",url:bingUrl,kind:"rss",timeout:10000},{name:"Google News RSS",url:googleUrl,kind:"rss",timeout:10000}];
+  const providers=[...(useWorldBank?[{name:"The World Bank: Procurement Notices API",url:wbUrl,kind:"worldbank",timeout:12000}]:[]),...(useTed?[{name:"TED Search API",url:"https://api.ted.europa.eu/v3/notices/search",method:"POST",body:tedBody,kind:"ted",timeout:15000}]:[]),{name:"GDELT Global News API",url:gdeltUrl,kind:"json",timeout:20000},{name:"DuckDuckGo HTML Search",url:ddgUrl,kind:"html",timeout:15000},{name:"Bing Search RSS",url:bingUrl,kind:"rss",timeout:10000},{name:"Google News RSS",url:googleUrl,kind:"rss",timeout:10000}];
   let items=[],provider="",providerErrors=[];
   for(const candidate of providers){
     try{
-      const headers={"user-agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36","accept":candidate.kind==="ted"||candidate.kind==="json"?"application/json":candidate.kind==="html"?"text/html,application/xhtml+xml":"application/rss+xml, application/xml, text/xml"};
+      const headers={"user-agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36","accept":candidate.kind==="ted"||candidate.kind==="json"||candidate.kind==="worldbank"?"application/json":candidate.kind==="html"?"text/html,application/xhtml+xml":"application/rss+xml, application/xml, text/xml"};
       if(candidate.method==="POST")headers["content-type"]="application/json";
       const response=await fetch(candidate.url,{method:candidate.method||"GET",headers,body:candidate.body?JSON.stringify(candidate.body):undefined,signal:AbortSignal.timeout(candidate.timeout)});
       if(!response.ok){providerErrors.push(candidate.name+"_http_"+response.status);continue;}
       let parsed=[];
       if(candidate.kind==="json"){const data=await response.json();parsed=(data.articles||[]).map(a=>({title:safeText(a.title,1200),url:String(a.url||""),publishedAt:a.seendate||"",summary:"",source:a.domain||a.sourcecountry||"GDELT"})).filter(x=>x.title&&(x.url.startsWith("https://")||x.url.startsWith("http://")));}
+      else if(candidate.kind==="worldbank"){
+        const data=await response.json();
+        const rawRows=data.procnotices||data.procNotices||data.rows||data.results||data.notices||[];
+        const rows=Array.isArray(rawRows)?rawRows:Object.values(rawRows);
+        parsed=rows.map(n=>{const id=String(n.id||n.notice_id||n.noticeId||"");const title=safeText(n.notice_title||n.title||n.description||"",1200);const type=String(n.notice_type||n.noticeType||"");const status=String(n.notice_status||n.status||"");const deadline=String(n.submission_date||n.submissionDate||n.deadline_date||"");const country=String(n.project_ctry_name||n.country||"");const project=String(n.project_name||n.projectName||"");const buyer=String(n.buyer_name||n.borrower_name||n.agency_name||"");const method=String(n.procurement_method||n.procurement_method_code||"");const url=String(n.notice_url||n.url||"https://projects.worldbank.org/en/projects-operations/procurement-detail/"+encodeURIComponent(id));const state=(type+" "+status).toLowerCase();const due=Date.parse(deadline);if(/contract award|award notice|cancelled|canceled|closed|expired/.test(state)||(Number.isFinite(due)&&due<Date.now()))return null;const serviceSummary="IT services ICT services information technology software development digital transformation website development procurement tender";return {title,url,publishedAt:String(n.publication_date||n.noticedate||""),summary:safeText("The World Bank: Procurement Notices; buyer "+buyer+"; project "+project+"; country "+country+"; notice type "+type+"; deadline "+deadline+"; method "+method+"; "+serviceSummary,1800),source:"The World Bank: Procurement Notices API"};}).filter(x=>x&&x.title&&x.url.startsWith("https://"));
+      }
       else if(candidate.kind==="ted"){
         const data=await response.json();
         const textValue=v=>{if(typeof v==="string")return v;if(Array.isArray(v))return v.map(textValue).filter(Boolean).join(" ");if(v&&typeof v==="object")return textValue(v.eng||v.en||v.ENG||v.value||Object.values(v)[0]);return "";};
@@ -189,8 +200,9 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
       }
       else if(candidate.kind==="html")parsed=parseDuckDuckGo(await response.text());
       else parsed=parseRss(await response.text()).map(item=>({...item,source:candidate.name}));
-      if(parsed.length){items=parsed;provider=candidate.name;break;}
-      providerErrors.push(candidate.name+"_empty");
+      const qualified=parsed.filter(item=>relevance(item)>=4);
+      if(qualified.length){items=qualified;provider=candidate.name;break;}
+      providerErrors.push(candidate.name+(parsed.length?"_no_qualified_buyer_intent":"_empty"));
     }catch(error){providerErrors.push(candidate.name+"_"+error.message);}
   }
   if(!provider)throw new Error("all_search_providers_failed:"+providerErrors.join("|"));
