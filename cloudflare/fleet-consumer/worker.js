@@ -299,6 +299,11 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   const bingUrl="https://www.bing.com/search?format=rss&q="+encodeURIComponent(q)+"&cc="+region.gl;
   const ddgUrl="https://html.duckduckgo.com/html/?q="+encodeURIComponent(q)+"&kl="+region.gl.toLowerCase()+"-en&df=w";
   const gdeltUrl="https://api.gdeltproject.org/api/v2/doc/doc?query="+encodeURIComponent(q)+"&mode=ArtList&format=json&maxrecords=10&sort=DateDesc";
+  const providerQuery=q.replace(/site:\\S+/gi,"").replace(/\\s+after:\\d{4}-\\d{2}-\\d{2}/gi,"").trim();
+  const hnSince=Math.floor(Date.now()/1000)-7*86400;
+  const hnUrl="https://hn.algolia.com/api/v1/search_by_date?query="+encodeURIComponent(providerQuery)+"&tags=story&hitsPerPage=10&numericFilters=created_at_i%3E"+hnSince;
+  const githubQuery=providerQuery+" is:issue is:open updated:>="+since;
+  const githubUrl="https://api.github.com/search/issues?q="+encodeURIComponent(githubQuery)+"&per_page=10&sort=updated&order=desc";
   const wbParams=new URLSearchParams({format:"json",rows:"50",os:"0",srt:"noticedate desc,id asc",qterm:agentId.startsWith("mon-tenders-")?"ICT services":agentId==="mon-funding"?"digital transformation":"software development"});
   const wbCountries={"mon-tenders-tz":"Tanzania","mon-tenders-ke":"Kenya","mon-tenders-ug":"Uganda"};
   if(wbCountries[agentId])wbParams.set("project_ctry_name",wbCountries[agentId]);
@@ -306,11 +311,11 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   const useWorldBank=["monitor-opportunities","monitor-news","mon-tech-news","mon-tenders-tz","mon-tenders-ke","mon-tenders-ug"].includes(agentId);
   const tedBody={query:"notice-type IN (cn-standard) AND classification-cpv IN (72413000 79310000 79340000 79341000 79342000 79413000)",fields:["publication-number","notice-title","buyer-name","buyer-country","publication-date","classification-cpv","deadline-receipt-tender-date-lot","estimated-value-glo","links"],limit:25,scope:"ACTIVE",checkQuerySyntax:false,paginationMode:"PAGE_NUMBER",page:1,onlyLatestVersions:true};
   const useTed=["monitor-opportunities","monitor-news","mon-tech-news"].includes(agentId);
-  const providers=[...(useWorldBank?[{name:"The World Bank: Procurement Notices API",url:wbUrl,kind:"worldbank",timeout:12000}]:[]),...(useTed?[{name:"TED Search API",url:"https://api.ted.europa.eu/v3/notices/search",method:"POST",body:tedBody,kind:"ted",timeout:15000}]:[]),{name:"GDELT Global News API",url:gdeltUrl,kind:"json",timeout:20000},{name:"DuckDuckGo HTML Search",url:ddgUrl,kind:"html",timeout:15000},{name:"Bing Search RSS",url:bingUrl,kind:"rss",timeout:10000},{name:"Google News RSS",url:googleUrl,kind:"rss",timeout:10000}];
+  const providers=[...(useWorldBank?[{name:"The World Bank: Procurement Notices API",url:wbUrl,kind:"worldbank",timeout:12000}]:[]),...(useTed?[{name:"TED Search API",url:"https://api.ted.europa.eu/v3/notices/search",method:"POST",body:tedBody,kind:"ted",timeout:15000}]:[]),{name:"GDELT Global News API",url:gdeltUrl,kind:"json",timeout:20000},{name:"DuckDuckGo HTML Search",url:ddgUrl,kind:"html",timeout:15000},{name:"Bing Search RSS",url:bingUrl,kind:"rss",timeout:10000},{name:"Hacker News Algolia",url:hnUrl,kind:"hn",timeout:10000},{name:"GitHub Issues Search",url:githubUrl,kind:"github",timeout:10000},{name:"Google News RSS",url:googleUrl,kind:"rss",timeout:10000}];
   let items=[],provider="",providerErrors=[],hadSuccessfulResponse=false,providerItemCount=0;
   for(const candidate of providers){
     try{
-      const headers={"user-agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36","accept":candidate.kind==="ted"||candidate.kind==="json"||candidate.kind==="worldbank"?"application/json":candidate.kind==="html"?"text/html,application/xhtml+xml":"application/rss+xml, application/xml, text/xml"};
+      const headers={"user-agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36","accept":candidate.kind==="ted"||candidate.kind==="json"||candidate.kind==="worldbank"||candidate.kind==="hn"||candidate.kind==="github"?"application/json":candidate.kind==="html"?"text/html,application/xhtml+xml":"application/rss+xml, application/xml, text/xml"};
       if(candidate.method==="POST")headers["content-type"]="application/json";
       const response=await fetch(candidate.url,{method:candidate.method||"GET",headers,body:candidate.body?JSON.stringify(candidate.body):undefined,signal:AbortSignal.timeout(candidate.timeout)});
       if(!response.ok){providerErrors.push(candidate.name+"_http_"+response.status);continue;}
@@ -328,6 +333,8 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
         const textValue=v=>{if(typeof v==="string")return v;if(Array.isArray(v))return v.map(textValue).filter(Boolean).join(" ");if(v&&typeof v==="object")return textValue(v.eng||v.en||v.ENG||v.value||Object.values(v)[0]);return "";};
         parsed=(data.notices||[]).map(n=>{const pub=textValue(n["publication-number"]);const title=textValue(n["notice-title"]);const buyer=textValue(n["buyer-name"]);const country=textValue(n["buyer-country"]);const cpv=textValue(n["classification-cpv"]);const deadline=textValue(n["deadline-receipt-tender-date-lot"]);const value=textValue(n["estimated-value-glo"]);const links=n.links||{};const url=textValue(links.html)||textValue(links["html-download"])||"https://ted.europa.eu/en/notice/"+encodeURIComponent(pub)+"/html";return {title:safeText(title,1200),url,publishedAt:textValue(n["publication-date"]),summary:safeText("Active public procurement notice; buyer "+buyer+"; country "+country+"; CPV "+cpv+"; deadline "+deadline+"; estimated value "+value,1800),deadline,source:"TED Search API"};}).filter(x=>x.title&&x.url.startsWith("https://"));
       }
+      else if(candidate.kind==="hn"){const data=await response.json();parsed=(data.hits||[]).map(hit=>({title:safeText(hit.title,1200),url:String(hit.url||"https://news.ycombinator.com/item?id="+hit.objectID),publishedAt:String(hit.created_at||""),summary:safeText(hit.story_text||("Hacker News discussion by "+String(hit.author||"unknown")+"; points "+String(hit.points||0)),1800),source:"Hacker News Algolia"})).filter(x=>x.title&&x.url.startsWith("https://"));}
+      else if(candidate.kind==="github"){const data=await response.json();parsed=(data.items||[]).map(item=>({title:safeText(item.title,1200),url:String(item.html_url||""),publishedAt:String(item.updated_at||item.created_at||""),summary:safeText(item.body||"",1800),source:"GitHub Issues Search"})).filter(x=>x.title&&x.url.startsWith("https://"));}
       else if(candidate.kind==="html")parsed=parseDuckDuckGo(await response.text());
       else parsed=parseRss(await response.text()).map(item=>({...item,source:candidate.name}));
       if(candidate.kind==="ted"||candidate.kind==="worldbank") parsed=parsed.filter(isFreshProcurement);
