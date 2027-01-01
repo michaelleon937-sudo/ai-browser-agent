@@ -9,7 +9,8 @@ This directory is the source of truth for the Preview-only Cloudflare Queue cons
 - Five-minute Cloudflare Cron trigger evaluates schedules; global monitors are staggered across minute slots.
 - 18 worldwide research and market monitors use public open-web sources.
 - 16 rotating regions: US, GB, CA, AU, IN, SG, ZA, NG, KE, TZ, AE, DE, FR, JP, BR and MX.
-- Provider chain: GDELT Global News API, DuckDuckGo HTML Search, Bing Search RSS, Google News RSS.
+- Global procurement monitors use the official TED Search API (no API key) for active EU IT, software, web, marketing and research service notices.
+- Other global monitors use GDELT Global News API, DuckDuckGo HTML Search, Bing Search RSS and Google News RSS fallbacks.
 - A 15-second shared research throttle and 180-second retry backoff protect providers from bursts and 429/503 responses.
 - KV persistence for source evidence, agent state, idempotent jobs, drafts and audit events.
 - Nine deterministic quality/safety layers for each qualified opportunity: supervisor, market fit, buyer-persona verification, lead scoring, proposal preparation, outreach preparation, content QA, security gate and evaluation.
