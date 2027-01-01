@@ -1,0 +1,23 @@
+name = "telegram-agent-preview"
+main = "worker.preview.js"
+compatibility_date = "2026-11-02"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+[observability]
+enabled = true
+
+[vars]
+NEXORA_PREVIEW_MODE = "true"
+NEXORA_PREVIEW_DRY_RUN = "true"
+NEXORA_OUTBOUND_ENABLED = "false"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "telegram-agent-preview-db"
+database_id = "f7582f35-e9dd-4ccf-969c-deb739e000ac"
+
+[[services]]
+binding = "ABA"
+service = "ai-browser-agent-preview"
+environment = "production"
