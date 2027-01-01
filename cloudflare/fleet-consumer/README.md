@@ -12,7 +12,7 @@ This directory is the source of truth for the Preview-only Cloudflare Queue cons
 - Provider fallback continues when a source returns no qualified buyer-intent results. Successful empty scans are recorded as completed; Queue retries are reserved for full provider outages. A 15-second shared throttle and retry backoff protect providers from bursts and 429/503 responses.
 - Procurement notices must have a future deadline or be published within 90 days. TED CPV scope is restricted to website design, market research, advertising/marketing and marketing-management services.
 - A result must contain both a Nexora catalog service-fit signal and explicit purchase/procurement intent. Generic agency/vendor/hiring terms do not qualify by themselves; recruitment and sponsorship posts are excluded.
-- KV persists source-linked evidence, agent state, idempotent jobs, drafts and audit events.
+- KV persists source-linked evidence, agent state, idempotent jobs, drafts and audit events. Rejected candidate titles, source URLs, publication dates, scores and service-fit labels are retained in completed job audits even when no opportunity qualifies.
 - Nine deterministic quality/safety layers run on qualified opportunities: supervisor, market fit, buyer-persona verification gate, lead scoring, proposal preparation, outreach preparation, content QA, security gate and evaluation.
 
 ## Safety and readiness boundaries
@@ -26,7 +26,7 @@ This directory is the source of truth for the Preview-only Cloudflare Queue cons
 
 ## Verification
 
-- Fleet and Telegram Preview local Node checks: 28 tests passed, 0 failed.
+- Fleet and Telegram Preview local Node checks: 29 tests passed, 0 failed.
 - Syntax checks passed for the fleet Worker, restored Production Telegram Worker and isolated Telegram Preview Worker.
 - CircleCI pipeline 14 was blocked before job execution because the free plan had no credits; no paid upgrade or top-up was made.
 
