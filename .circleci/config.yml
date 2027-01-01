@@ -13,6 +13,7 @@ jobs:
           command: |
             node --check cloudflare/telegram-comms.js
             node --check cloudflare/telegram-agent/worker.js
+            node --check cloudflare/telegram-agent/worker.preview.js
             node --check cloudflare/telegram-agent/site.js
       - run:
           name: Syntax-check and test autonomous Preview fleet and Telegram isolation
@@ -47,4 +48,5 @@ workflows:
           filters:
             branches:
               only: /^(telegram-comms-manager|(fix|integration|feature)\/.+)$/
+
 
