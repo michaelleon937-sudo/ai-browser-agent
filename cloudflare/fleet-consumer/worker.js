@@ -5,20 +5,20 @@ const CONTINUOUS = [
 const QUERIES = {
   "monitor-news":"(AI automation OR digital transformation OR SaaS) (RFP OR tender OR partnership OR expansion)",
   "monitor-competitors":"(website redesign OR digital agency OR SEO services) (RFP OR tender OR company)",
-  "monitor-opportunities":"(request for proposal OR RFP OR tender) (website OR software OR marketing OR automation)",
+  "monitor-opportunities":"(RFP OR tender OR procurement OR \"request for proposal\") (\"website development\" OR \"digital marketing\" OR \"AI automation\" OR CRM)",
   "mon-tech-news":"(enterprise AI OR business automation OR customer support AI) launch adoption",
   "mon-design-trends":"(website redesign OR UX redesign OR ecommerce relaunch) company",
   "mon-africa-biz":"(digital transformation OR ecommerce OR business automation) (Africa OR global OR international)",
   "mon-client-mentions":"company (website relaunch OR digital marketing OR ecommerce growth) announcement",
-  "mon-google-alerts":"(business needs website OR website redesign OR CRM automation) company",
+  "mon-google-alerts":"(\"looking for\" OR seeking OR hiring OR \"need a\") (\"web design\" OR \"website redesign\" OR \"CRM automation\" OR \"AI chatbot\")",
   "mon-twitter-x":"startup (looking for OR seeking) (web development OR marketing agency OR automation)",
   "mon-linkedin-signals":"company expansion (digital marketing OR ecommerce OR customer experience) hiring",
   "mon-funding":"startup funding (AI OR SaaS OR ecommerce OR fintech) expansion",
-  "mon-tenders-tz":"(website development OR digital marketing OR software development) tender RFP",
-  "mon-tenders-ke":"(website development OR digital marketing OR software development) tender RFP",
-  "mon-tenders-ug":"(website development OR digital marketing OR software development) tender RFP",
+  "mon-tenders-tz":"(\"website development\" OR \"software development\" OR \"digital marketing\" OR ICT) (tender OR RFP OR procurement)",
+  "mon-tenders-ke":"(\"website development\" OR \"software development\" OR \"digital marketing\" OR ICT) (tender OR RFP OR procurement)",
+  "mon-tenders-ug":"(\"website development\" OR \"software development\" OR \"digital marketing\" OR ICT) (tender OR RFP OR procurement)",
   "mon-crypto-web3":"(web3 OR blockchain) startup (funding OR partnership OR launch)",
-  "mon-ai-tools":"(AI customer support OR AI chatbot OR workflow automation) business adoption",
+  "mon-ai-tools":"(\"AI customer support\" OR \"AI chatbot\" OR \"workflow automation\") (business OR company) (adoption OR hiring OR procurement OR seeking)",
   "mon-cloudflare":"(Cloudflare Workers OR edge computing OR serverless) business launch",
   "mon-github-trends":"(open source AI agent OR developer tool) startup launch"
 };
@@ -57,6 +57,30 @@ function parseRss(xml) {
     const sourceMatch=item.match(/<source\b[^>]*>([\s\S]*?)<\/source>/i);
     return {title:tag(item,"title"),url:tag(item,"link"),publishedAt:tag(item,"pubDate"),summary:tag(item,"description"),source:sourceMatch?safeText(decodeXml(sourceMatch[1]),120):"Google News"};
   }).filter(x=>x.title&&/^https?:\/\//i.test(x.url));
+}
+function decodeHtmlEntities(value) {
+  return String(value||"").replaceAll("&amp;","&").replaceAll("&lt;","<").replaceAll("&gt;",">").replaceAll("&quot;",String.fromCharCode(34)).replaceAll("&#39;",String.fromCharCode(39)).replaceAll("&apos;",String.fromCharCode(39)).replaceAll("&nbsp;"," ");
+}
+function parseDuckDuckGo(html) {
+  const source=String(html||"");
+  const anchors=source.split('class="result__a"').slice(1,31);
+  const snippets=source.split('class="result__snippet"').slice(1);
+  return anchors.map((segment,i)=>{
+    const h=segment.indexOf("href=");
+    if(h<0)return null;
+    const quote=segment[h+5];
+    const hrefStart=h+6;
+    const hrefEnd=segment.indexOf(quote,hrefStart);
+    if(hrefEnd<0)return null;
+    const titleStart=segment.indexOf(">",hrefEnd)+1;
+    const titleEnd=segment.indexOf("</a>",titleStart);
+    let url=segment.slice(hrefStart,hrefEnd);
+    try { if(url.startsWith("//"))url="https:"+url; const u=new URL(url); if(u.hostname.includes("duckduckgo.com"))url=u.searchParams.get("uddg")||url; } catch {}
+    const sn=snippets[i]||"";
+    const snStart=sn.indexOf(">")+1;
+    const snEnd=sn.indexOf("</a>",snStart);
+    return {title:safeText(decodeHtmlEntities(segment.slice(titleStart,titleEnd)),1200),url,summary:safeText(decodeHtmlEntities(sn.slice(snStart,snEnd<0?sn.length:snEnd)),1800),source:"DuckDuckGo Search"};
+  }).filter(x=>x&&x.title&&(x.url.startsWith("https://")||x.url.startsWith("http://")));
 }
 function relevance(item) {
   const text=(item.title+" "+item.summary).toLowerCase();
@@ -143,16 +167,18 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   const localized={DE:"(Webentwicklung OR Website-Redesign OR digitales Marketing OR KI-Automatisierung) (Ausschreibung OR Anbieter gesucht)",FR:"(creation site web OR refonte site web OR marketing numerique OR automatisation IA) (appel d offres OR prestataire recherche)",JP:"(ウェブサイト制作 OR デジタルマーケティング OR AI自動化) (入札 OR 依頼 OR 募集)",BR:"(desenvolvimento de sites OR marketing digital OR automacao com IA) (licitacao OR fornecedor)",MX:"(desarrollo web OR marketing digital OR automatizacion IA) (licitacion OR proveedor)"};
   const q=(localized[region.gl]?localized[region.gl]+" ":"")+query+" after:"+since;
   const googleUrl="https://news.google.com/rss/search?q="+encodeURIComponent(q)+"&hl="+region.hl+"&gl="+region.gl+"&ceid="+region.gl+":"+region.hl.split("-")[0];
-  const bingUrl="https://www.bing.com/news/search?format=rss&q="+encodeURIComponent(q);
+  const bingUrl="https://www.bing.com/search?format=rss&q="+encodeURIComponent(q);
+  const ddgUrl="https://html.duckduckgo.com/html/?q="+encodeURIComponent(q)+"&kl="+region.gl.toLowerCase()+"-en";
   const gdeltUrl="https://api.gdeltproject.org/api/v2/doc/doc?query="+encodeURIComponent(q)+"&mode=ArtList&format=json&maxrecords=30&sort=DateDesc";
-  const providers=[{name:"GDELT Global News API",url:gdeltUrl,kind:"json"},{name:"Bing News RSS",url:bingUrl,kind:"rss"},{name:"Google News RSS",url:googleUrl,kind:"rss"}];
+  const providers=[{name:"GDELT Global News API",url:gdeltUrl,kind:"json",timeout:12000},{name:"DuckDuckGo HTML Search",url:ddgUrl,kind:"html",timeout:12000},{name:"Bing Search RSS",url:bingUrl,kind:"rss",timeout:12000},{name:"Google News RSS",url:googleUrl,kind:"rss",timeout:12000}];
   let items=[],provider="",providerErrors=[];
   for(const candidate of providers){
     try{
-      const response=await fetch(candidate.url,{headers:{"user-agent":"Mozilla/5.0 NexoraPreviewOpportunityRadar/1.0","accept":candidate.kind==="json"?"application/json":"application/rss+xml, application/xml, text/xml"},signal:AbortSignal.timeout(18000)});
+      const response=await fetch(candidate.url,{headers:{"user-agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36","accept":candidate.kind==="json"?"application/json":candidate.kind==="html"?"text/html,application/xhtml+xml":"application/rss+xml, application/xml, text/xml"},signal:AbortSignal.timeout(candidate.timeout)});
       if(!response.ok){providerErrors.push(candidate.name+"_http_"+response.status);continue;}
       let parsed=[];
       if(candidate.kind==="json"){const data=await response.json();parsed=(data.articles||[]).map(a=>({title:safeText(a.title,1200),url:String(a.url||""),publishedAt:a.seendate||"",summary:"",source:a.domain||a.sourcecountry||"GDELT"})).filter(x=>x.title&&(x.url.startsWith("https://")||x.url.startsWith("http://")));}
+      else if(candidate.kind==="html")parsed=parseDuckDuckGo(await response.text());
       else parsed=parseRss(await response.text());
       if(parsed.length){items=parsed;provider=candidate.name;break;}
       providerErrors.push(candidate.name+"_empty");
@@ -182,7 +208,7 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
     if (fit.length) draft.body=draft.body.replace("website experience, digital growth, or business automation",fit.join(", "));
     await env.FLEET_STATE.put("draft:"+id,JSON.stringify(draft),{expirationTtl:7776000});
     await appendIndex(env,"drafts:index",id,1000);
-    await writeAudit(env,{event:"OPPORTUNITY_DISCOVERED_AND_DRAFTED",agentId,opportunityId:id,evidenceUrl:item.url,provider:"Google News RSS",miracleLayers:layers.map(x=>x.agentId),outboundStatus:"NOT_SENT",approvalRequired:true,at:nowIso()});
+    await writeAudit(env,{event:"OPPORTUNITY_DISCOVERED_AND_DRAFTED",agentId,opportunityId:id,evidenceUrl:item.url,provider,miracleLayers:layers.map(x=>x.agentId),outboundStatus:"NOT_SENT",approvalRequired:true,at:nowIso()});
     saved++;drafts++;
   }
   const result={agentId,state:"completed",provider,region:region.gl,query:q,itemsRead:items.length,opportunitiesSaved:saved,draftsCreated:drafts,miracleLayersPerOpportunity:9,candidateAudit,filteredOutCount:items.length-saved,providerErrors,scheduledAt,completedAt:nowIso(),outboundStatus:"NOT_SENT"};

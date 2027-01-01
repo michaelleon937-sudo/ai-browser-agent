@@ -20,10 +20,16 @@ test("all continuous schedule minute slots align with the five-minute Cron trigg
   const entries = [...match[1].matchAll(/\["([^"]+)","([^"]+)"\]/g)];
   assert.ok(entries.every(x => x[2].split(/\s+/)[0].split(",").every(v => v === "*" || v.startsWith("*/") || Number(v) % 5 === 0)));
 });
-test("global search has GDELT, Bing News and Google News fallbacks", () => {
+test("global search has GDELT, DuckDuckGo, Bing and Google fallbacks", () => {
   assert.ok(source.includes("GDELT Global News API"));
-  assert.ok(source.includes("Bing News RSS"));
+  assert.ok(source.includes("DuckDuckGo HTML Search"));
+  assert.ok(source.includes("Bing Search RSS"));
   assert.ok(source.includes("Google News RSS"));
+});
+test("global query map includes buyer intent, procurement and service terms", () => {
+  assert.ok(source.includes("request for proposal"));
+  assert.ok(source.includes("website development"));
+  assert.ok(source.includes("AI customer support"));
 });
 test("results require service fit and buying or growth intent", () => {
   assert.ok(source.includes("if(!serviceFit.length||(!intentSignals.length&&!businessSignals.length))return 0;"));
