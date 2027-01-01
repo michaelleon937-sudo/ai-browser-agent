@@ -91,8 +91,8 @@ function relevance(item) {
     {label:"Digital marketing and SEO",terms:["digital marketing","seo services","search engine optimization","marketing agency","lead generation"]},
     {label:"AI and workflow automation",terms:["ai automation","workflow automation","ai chatbot","chatbot","customer support automation","artificial intelligence"]},
     {label:"CRM and customer operations",terms:["crm implementation","customer relationship management","customer support platform"]},
-    {label:"Market and competitor intelligence",terms:["market research","market analysis","competitor analysis","competitive intelligence","market intelligence","customer research","consumer research","customer feedback analysis","reputation management","review management"]},
-    {label:"Software and digital transformation",terms:["software development","digital transformation","business software","web application"]}
+    {label:"Market and competitor intelligence",terms:["market research","market analysis","economic research","survey analysis","survey research","competitor analysis","competitive intelligence","market intelligence","customer research","consumer research","customer feedback analysis","reputation management","review management"]},
+    {label:"Software and digital transformation",terms:["digital transformation","business software","web application","business systems integration"]}
   ];
   const serviceFit=groups.filter(g=>g.terms.some(term=>text.includes(term))).map(g=>g.label);
   const intentTerms=["request for proposal","request for quotation","request for bids","invitation to tender","invitation to bid","rfp","tender","procurement","soliciting bids","requesting proposals","request a quote","looking for an agency","looking for a vendor","looking for a provider","looking for a consultant","looking for a web designer","looking for a developer","looking for help with","seeking an agency","seeking a vendor","seeking a provider","seeking a consultant","need an agency","need a vendor","need a provider","need help with","vendor wanted","agency wanted"];
@@ -145,8 +145,8 @@ function serviceFitLabels(item) {
     {label:"Digital marketing and SEO",terms:["digital marketing","seo services","search engine optimization","marketing agency","lead generation"]},
     {label:"AI and workflow automation",terms:["ai automation","workflow automation","ai chatbot","chatbot","customer support automation","artificial intelligence"]},
     {label:"CRM and customer operations",terms:["crm implementation","customer relationship management","customer support platform"]},
-    {label:"Market and competitor intelligence",terms:["market research","market analysis","competitor analysis","competitive intelligence","market intelligence","customer research","consumer research","customer feedback analysis","reputation management","review management"]},
-    {label:"Software and digital transformation",terms:["software development","digital transformation","business software","web application"]}
+    {label:"Market and competitor intelligence",terms:["market research","market analysis","economic research","survey analysis","survey research","competitor analysis","competitive intelligence","market intelligence","customer research","consumer research","customer feedback analysis","reputation management","review management"]},
+    {label:"Software and digital transformation",terms:["digital transformation","business software","web application","business systems integration"]}
   ];
   return groups.filter(g=>g.terms.some(term=>text.includes(term))).map(g=>g.label);
 }
@@ -166,6 +166,13 @@ async function runMiracleLayers(env,sourceAgentId,evidence,score,fit) {
   for(const layer of layers) await markAgent(env,layer.agentId,"completed",{sourceAgentId,opportunityId:evidence.id,layer:layer.layer,outcome:layer.outcome,evidenceUrl:evidence.url,updatedAt:nowIso()});
   return layers;
 }
+function isFreshProcurement(item) {
+  const now=Date.now();
+  const deadline=Date.parse(String(item.deadline||""));
+  if(Number.isFinite(deadline)) return deadline>=now;
+  const published=Date.parse(String(item.publishedAt||""));
+  return Number.isFinite(published)&&published>=now-90*86400000;
+}
 async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   const region=REGIONS[Math.floor(Date.now()/900000)%REGIONS.length];
   const since=new Date(Date.now()-7*86400000).toISOString().slice(0,10);
@@ -180,7 +187,7 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   if(wbCountries[agentId])wbParams.set("project_ctry_name",wbCountries[agentId]);
   const wbUrl="https://search.worldbank.org/api/v2/procnotices?"+wbParams.toString();
   const useWorldBank=["monitor-opportunities","monitor-news","mon-tech-news","mon-tenders-tz","mon-tenders-ke","mon-tenders-ug"].includes(agentId);
-  const tedBody={query:"notice-type IN (cn-standard) AND classification-cpv IN (72000000 72200000 72400000 72413000 79310000 79340000 79341000 79342000 79413000 79416000 79933000)",fields:["publication-number","notice-title","buyer-name","buyer-country","publication-date","classification-cpv","deadline-receipt-tender-date-lot","estimated-value-glo","links"],limit:25,scope:"ACTIVE",checkQuerySyntax:false,paginationMode:"PAGE_NUMBER",page:1,onlyLatestVersions:true};
+  const tedBody={query:"notice-type IN (cn-standard) AND classification-cpv IN (72413000 79310000 79340000 79341000 79342000 79413000)",fields:["publication-number","notice-title","buyer-name","buyer-country","publication-date","classification-cpv","deadline-receipt-tender-date-lot","estimated-value-glo","links"],limit:25,scope:"ACTIVE",checkQuerySyntax:false,paginationMode:"PAGE_NUMBER",page:1,onlyLatestVersions:true};
   const useTed=["monitor-opportunities","monitor-news","mon-tech-news"].includes(agentId);
   const providers=[...(useWorldBank?[{name:"The World Bank: Procurement Notices API",url:wbUrl,kind:"worldbank",timeout:12000}]:[]),...(useTed?[{name:"TED Search API",url:"https://api.ted.europa.eu/v3/notices/search",method:"POST",body:tedBody,kind:"ted",timeout:15000}]:[]),{name:"GDELT Global News API",url:gdeltUrl,kind:"json",timeout:20000},{name:"DuckDuckGo HTML Search",url:ddgUrl,kind:"html",timeout:15000},{name:"Bing Search RSS",url:bingUrl,kind:"rss",timeout:10000},{name:"Google News RSS",url:googleUrl,kind:"rss",timeout:10000}];
   let items=[],provider="",providerErrors=[];
@@ -196,15 +203,16 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
         const data=await response.json();
         const rawRows=data.procnotices||data.procNotices||data.rows||data.results||data.notices||[];
         const rows=Array.isArray(rawRows)?rawRows:Object.values(rawRows);
-        parsed=rows.map(n=>{const id=String(n.id||n.notice_id||n.noticeId||"");const title=safeText(n.notice_title||n.title||n.description||"",1200);const type=String(n.notice_type||n.noticeType||"");const status=String(n.notice_status||n.status||"");const deadline=String(n.submission_date||n.submissionDate||n.deadline_date||"");const country=String(n.project_ctry_name||n.country||"");const project=String(n.project_name||n.projectName||"");const buyer=String(n.buyer_name||n.borrower_name||n.agency_name||"");const method=String(n.procurement_method||n.procurement_method_code||"");const url=String(n.notice_url||n.url||"https://projects.worldbank.org/en/projects-operations/procurement-detail/"+encodeURIComponent(id));const state=(type+" "+status).toLowerCase();const due=Date.parse(deadline);if(/contract award|award notice|cancelled|canceled|closed|expired/.test(state)||(Number.isFinite(due)&&due<Date.now()))return null;return {title,url,publishedAt:String(n.publication_date||n.noticedate||""),summary:safeText("Public procurement notice; buyer "+buyer+"; project "+project+"; country "+country+"; notice type "+type+"; deadline "+deadline+"; method "+method,1800),source:"The World Bank: Procurement Notices API"};}).filter(x=>x&&x.title&&x.url.startsWith("https://"));
+        parsed=rows.map(n=>{const id=String(n.id||n.notice_id||n.noticeId||"");const title=safeText(n.notice_title||n.title||n.description||"",1200);const type=String(n.notice_type||n.noticeType||"");const status=String(n.notice_status||n.status||"");const deadline=String(n.submission_date||n.submissionDate||n.deadline_date||"");const country=String(n.project_ctry_name||n.country||"");const project=String(n.project_name||n.projectName||"");const buyer=String(n.buyer_name||n.borrower_name||n.agency_name||"");const method=String(n.procurement_method||n.procurement_method_code||"");const url=String(n.notice_url||n.url||"https://projects.worldbank.org/en/projects-operations/procurement-detail/"+encodeURIComponent(id));const state=(type+" "+status).toLowerCase();const due=Date.parse(deadline);if(/contract award|award notice|cancelled|canceled|closed|expired/.test(state)||(Number.isFinite(due)&&due<Date.now()))return null;return {title,url,publishedAt:String(n.publication_date||n.noticedate||""),summary:safeText("Public procurement notice; buyer "+buyer+"; project "+project+"; country "+country+"; notice type "+type+"; deadline "+deadline+"; method "+method,1800),deadline,source:"The World Bank: Procurement Notices API"};}).filter(x=>x&&x.title&&x.url.startsWith("https://"));
       }
       else if(candidate.kind==="ted"){
         const data=await response.json();
         const textValue=v=>{if(typeof v==="string")return v;if(Array.isArray(v))return v.map(textValue).filter(Boolean).join(" ");if(v&&typeof v==="object")return textValue(v.eng||v.en||v.ENG||v.value||Object.values(v)[0]);return "";};
-        parsed=(data.notices||[]).map(n=>{const pub=textValue(n["publication-number"]);const title=textValue(n["notice-title"]);const buyer=textValue(n["buyer-name"]);const country=textValue(n["buyer-country"]);const cpv=textValue(n["classification-cpv"]);const deadline=textValue(n["deadline-receipt-tender-date-lot"]);const value=textValue(n["estimated-value-glo"]);const links=n.links||{};const url=textValue(links.html)||textValue(links["html-download"])||"https://ted.europa.eu/en/notice/"+encodeURIComponent(pub)+"/html";return {title:safeText(title,1200),url,publishedAt:textValue(n["publication-date"]),summary:safeText("Active public procurement notice; buyer "+buyer+"; country "+country+"; CPV "+cpv+"; deadline "+deadline+"; estimated value "+value,1800),source:"TED Search API"};}).filter(x=>x.title&&x.url.startsWith("https://"));
+        parsed=(data.notices||[]).map(n=>{const pub=textValue(n["publication-number"]);const title=textValue(n["notice-title"]);const buyer=textValue(n["buyer-name"]);const country=textValue(n["buyer-country"]);const cpv=textValue(n["classification-cpv"]);const deadline=textValue(n["deadline-receipt-tender-date-lot"]);const value=textValue(n["estimated-value-glo"]);const links=n.links||{};const url=textValue(links.html)||textValue(links["html-download"])||"https://ted.europa.eu/en/notice/"+encodeURIComponent(pub)+"/html";return {title:safeText(title,1200),url,publishedAt:textValue(n["publication-date"]),summary:safeText("Active public procurement notice; buyer "+buyer+"; country "+country+"; CPV "+cpv+"; deadline "+deadline+"; estimated value "+value,1800),deadline,source:"TED Search API"};}).filter(x=>x.title&&x.url.startsWith("https://"));
       }
       else if(candidate.kind==="html")parsed=parseDuckDuckGo(await response.text());
       else parsed=parseRss(await response.text()).map(item=>({...item,source:candidate.name}));
+      if(candidate.kind==="ted"||candidate.kind==="worldbank") parsed=parsed.filter(isFreshProcurement);
       const qualified=parsed.filter(item=>relevance(item)>=4);
       if(qualified.length){items=qualified;provider=candidate.name;break;}
       providerErrors.push(candidate.name+(parsed.length?"_no_qualified_buyer_intent":"_empty"));
