@@ -39,3 +39,24 @@ test("Hacker News and GitHub providers use simplified phrase anchors",()=>{asser
 
 test("the 90-agent catalogue contains no video, graphics or branding production roles",()=>{const core=readFileSync(new URL("../../agents/catalogue.js",import.meta.url),"utf8");const extra=readFileSync(new URL("../../agents/definitions-extra.js",import.meta.url),"utf8");const ids=[...((core+extra).matchAll(/\bid:\s*'([^']+)'/g))].map(x=>x[1]);assert.equal(ids.length,90);assert.equal(new Set(ids).size,90);for(const id of ["creative-core","pres-pitch","pres-social","cre-logo","cre-brand-kit","cre-social-pack","cre-presentation","cre-video-script","cre-3d","cre-print","cre-ui-mock","cre-motion","cre-packaging"])assert.ok(!ids.includes(id));assert.ok(!/capabilities:\s*\[[^\]]*'creative'/.test(core+extra));});
 test("CRM and financial service demand monitors are included in public discovery",()=>{const start=source.indexOf("const QUERIES = {");const end=source.indexOf("\n};",start);const block=source.slice(start,end);for(const id of ["financial-core","crm-churn","crm-upsell","crm-onboarding","crm-nps","ops-sop","ops-dashboard","ops-crm-automation","ops-knowledge","ops-quotations","ops-booking-automation","ops-workflow-automation","growth-local-seo","growth-reputation","growth-ecommerce","growth-market-research","growth-competitor-intel","growth-social-analytics"])assert.ok(block.includes('"'+id+'"'));});
+
+
+import { fetchProviderWithRetry, isRetryableProviderStatus } from "../fleet-consumer/worker.js";
+test("transient provider HTTP statuses are retried but permanent errors are not",()=>{
+  for(const status of [408,425,429,500,502,503,504])assert.equal(isRetryableProviderStatus(status),true);
+  for(const status of [200,400,401,403,404])assert.equal(isRetryableProviderStatus(status),false);
+});
+test("provider fetch retries 429 and 503 with bounded backoff before succeeding",async()=>{
+  const statuses=[429,503,200],waits=[];let calls=0;
+  const response=await fetchProviderWithRetry({url:"https://provider.invalid/search",kind:"json",timeout:1000},async()=>{
+    const status=statuses[calls++];return {ok:status===200,status,headers:{get:()=>null}};
+  },async ms=>waits.push(ms));
+  assert.equal(response.status,200);assert.equal(calls,3);assert.deepEqual(waits,[350,1000]);
+});
+test("provider fetch honours a bounded Retry-After header",async()=>{
+  const waits=[];let calls=0;
+  const response=await fetchProviderWithRetry({url:"https://provider.invalid/search",kind:"json",timeout:1000},async()=>{
+    calls++;return calls===1?{ok:false,status:429,headers:{get:()=>"8"}}:{ok:true,status:200,headers:{get:()=>null}};
+  },async ms=>waits.push(ms));
+  assert.equal(response.status,200);assert.equal(calls,2);assert.deepEqual(waits,[2500]);
+});

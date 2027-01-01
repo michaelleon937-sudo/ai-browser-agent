@@ -315,6 +315,29 @@ async function runMiracleLayers(env,sourceAgentId,evidence,score,fit) {
   for(const layer of layers) await markAgent(env,layer.agentId,"completed",{sourceAgentId,opportunityId:evidence.id,layer:layer.layer,outcome:layer.outcome,evidenceUrl:evidence.url,updatedAt:nowIso()});
   return layers;
 }
+const RETRYABLE_PROVIDER_STATUSES = new Set([408, 425, 429, 500, 502, 503, 504]);
+export function isRetryableProviderStatus(status) {
+  return RETRYABLE_PROVIDER_STATUSES.has(Number(status));
+}
+export async function fetchProviderWithRetry(candidate, fetchImpl = fetch, wait = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+  let lastError;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const headers = {"user-agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36","accept":candidate.kind==="ted"||candidate.kind==="json"||candidate.kind==="worldbank"||candidate.kind==="hn"||candidate.kind==="github"?"application/json":candidate.kind==="html"?"text/html,application/xhtml+xml":"application/rss+xml, application/xml, text/xml"};
+      if (candidate.method === "POST") headers["content-type"] = "application/json";
+      const response = await fetchImpl(candidate.url, {method:candidate.method||"GET",headers,body:candidate.body?JSON.stringify(candidate.body):undefined,signal:AbortSignal.timeout(candidate.timeout)});
+      if (response.ok || !isRetryableProviderStatus(response.status) || attempt === 3) return response;
+      const retryAfter = Number(response.headers?.get?.("retry-after"));
+      const delay = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(2500, retryAfter * 1000) : (attempt === 1 ? 350 : 1000);
+      await wait(delay);
+    } catch (error) {
+      lastError = error;
+      if (attempt === 3) throw error;
+      await wait(attempt === 1 ? 350 : 1000);
+    }
+  }
+  throw lastError || new Error("provider_request_failed");
+}
 function isRecentPublicEvidence(item) {
   const published=Date.parse(String(item.publishedAt||""));
   const now=Date.now();
@@ -355,9 +378,7 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   let items=[],provider="",providerErrors=[],hadSuccessfulResponse=false,providerItemCount=0,providerAudit=[];
   for(const candidate of providers){
     try{
-      const headers={"user-agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36","accept":candidate.kind==="ted"||candidate.kind==="json"||candidate.kind==="worldbank"||candidate.kind==="hn"||candidate.kind==="github"?"application/json":candidate.kind==="html"?"text/html,application/xhtml+xml":"application/rss+xml, application/xml, text/xml"};
-      if(candidate.method==="POST")headers["content-type"]="application/json";
-      const response=await fetch(candidate.url,{method:candidate.method||"GET",headers,body:candidate.body?JSON.stringify(candidate.body):undefined,signal:AbortSignal.timeout(candidate.timeout)});
+      const response=await fetchProviderWithRetry(candidate);
       if(!response.ok){providerErrors.push(candidate.name+"_http_"+response.status);continue;}
       hadSuccessfulResponse=true;
       let parsed=[];
