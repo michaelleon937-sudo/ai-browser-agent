@@ -303,11 +303,14 @@ async function scanGlobalOpportunities(env,agentId,query,scheduledAt) {
   const bingUrl="https://www.bing.com/search?format=rss&q="+encodeURIComponent(q)+"&cc="+region.gl;
   const ddgUrl="https://html.duckduckgo.com/html/?q="+encodeURIComponent(q)+"&kl="+region.gl.toLowerCase()+"-en&df=w";
   const gdeltUrl="https://api.gdeltproject.org/api/v2/doc/doc?query="+encodeURIComponent(q)+"&mode=ArtList&format=json&maxrecords=10&sort=DateDesc";
-  const providerQuery=q.replace(/site:\\S+/gi,"").replace(/\\s+after:\\d{4}-\\d{2}-\\d{2}/gi,"").trim();
+  const providerQuery=q.replace(/site:\S+/gi,"").replace(/\s+after:\d{4}-\d{2}-\d{2}/gi,"").trim();
+  const providerGroups=[...providerQuery.matchAll(/\(([^)]*)\)/g)];
+  const providerTerms=providerGroups.map(match=>{const phrase=match[1].match(/"([^"]+)"/);return phrase?'"'+phrase[1]+'"':match[1].split(/\s+OR\s+/i)[0].trim();}).filter(Boolean).join(" ");
+  const hnQuery=providerTerms||providerQuery.replace(/[()"]/g," ");
   const hnSince=Math.floor(Date.now()/1000)-7*86400;
-  const hnUrl="https://hn.algolia.com/api/v1/search_by_date?query="+encodeURIComponent(providerQuery)+"&tags=story&hitsPerPage=10&numericFilters=created_at_i%3E"+hnSince;
-  const githubQuery=providerQuery+" is:issue is:open updated:>="+since;
-  const githubUrl="https://api.github.com/search/issues?q="+encodeURIComponent(githubQuery)+"&per_page=10&sort=updated&order=desc";
+  const hnUrl="https://hn.algolia.com/api/v1/search_by_date?query="+encodeURIComponent(hnQuery)+"&tags=story&hitsPerPage=10&numericFilters=created_at_i%3E"+hnSince;
+  const githubQuery=hnQuery+" is:issue is:open created:>="+since;
+  const githubUrl="https://api.github.com/search/issues?q="+encodeURIComponent(githubQuery)+"&per_page=10&sort=created&order=desc";
   const wbParams=new URLSearchParams({format:"json",rows:"50",os:"0",srt:"noticedate desc,id asc",qterm:agentId.startsWith("mon-tenders-")?"ICT services":agentId==="mon-funding"?"digital transformation":"software development"});
   const wbCountries={"mon-tenders-tz":"Tanzania","mon-tenders-ke":"Kenya","mon-tenders-ug":"Uganda"};
   if(wbCountries[agentId])wbParams.set("project_ctry_name",wbCountries[agentId]);

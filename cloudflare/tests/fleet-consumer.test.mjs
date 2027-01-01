@@ -26,7 +26,7 @@ test("66 public-discovery agents have role-specific query maps",()=>{const start
 test("retired Creative Studio agents are not reactivated for prospecting",()=>{const start=source.indexOf("const QUERIES = {");const end=source.indexOf("\n};",start);const block=source.slice(start,end);for(const id of ["cre-logo","cre-3d","cre-video-script","cre-brand-kit"])assert.ok(!block.includes(id));});
 test("CRM lifecycle and visual QA agents are not falsely marked as public discovery",()=>{const start=source.indexOf("const QUERIES = {");const end=source.indexOf("\n};",start);const block=source.slice(start,end);for(const id of ["crm-churn","crm-upsell","crm-onboarding","crm-nps","qa-visual"])assert.ok(!block.includes(id));});
 
-test("Hacker News and GitHub fallback adapters parse public JSON and use recent dates",()=>{assert.ok(source.includes('candidate.kind==="hn"'));assert.ok(source.includes('candidate.kind==="github"'));assert.ok(source.includes("created_at_i%3E"));assert.ok(source.includes("is:issue is:open updated:>="));assert.ok(source.includes("providerQuery=q.replace"));});
+test("Hacker News and GitHub fallback adapters use simple phrase anchors and recent dates",()=>{assert.ok(source.includes('candidate.kind==="hn"'));assert.ok(source.includes('candidate.kind==="github"'));assert.ok(source.includes("created_at_i%3E"));assert.ok(source.includes("is:issue is:open created:>="));assert.ok(source.includes("providerQuery=q.replace"));});
 
 test("provider candidate evidence is retained for rejected and accepted results",()=>{assert.ok(source.includes("providerAudit.push"));assert.ok(source.includes("candidateAudit:providerAudit.slice(0,40)"));assert.ok(source.includes("const candidateAudit=providerAudit.slice(0,40);"));assert.ok(source.includes("publishedAt:item.publishedAt||null"));});
 
@@ -34,3 +34,5 @@ test("specific AI consulting partner buyer intent is recognized",()=>{assert.ok(
 
 test("all public search results must be dated within 90 days",()=>{assert.ok(source.includes("function isRecentPublicEvidence(item)"));assert.ok(source.includes("published>=now-90*86400000"));assert.ok(source.includes("parsed=procurement?parsed.filter(isFreshProcurement):parsed.filter(isRecentPublicEvidence)"));});
 test("stale candidate evidence is retained with explicit freshness status",()=>{assert.ok(source.includes("freshnessStatus:procurement?"));assert.ok(source.includes("STALE_OR_EXPIRED"));assert.ok(source.includes("STALE_OR_UNDATED"));assert.ok(source.includes("_stale_or_undated"));});
+
+test("Hacker News and GitHub providers use simplified phrase anchors",()=>{assert.ok(source.includes("const providerGroups="));assert.ok(source.includes("const providerTerms="));assert.ok(source.includes("const githubQuery=hnQuery"));});
